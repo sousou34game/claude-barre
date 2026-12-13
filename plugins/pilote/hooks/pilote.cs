@@ -213,13 +213,22 @@ public static class Pilote {
     if (tous) { x = GetSystemMetrics(76); y = GetSystemMetrics(77); w = GetSystemMetrics(78); h = GetSystemMetrics(79); }
     if (a.Length >= 9) { x = I(a[5]); y = I(a[6]); w = Math.Max(8, I(a[7])); h = Math.Max(8, I(a[8])); }
     double echelle = (maxW > 0 && w > maxW) ? (double)w / maxW : 1.0;
+    // zoom sur une petite zone : agrandie (jusqu'à 2×) pour que les petits textes soient lisibles
+    if (a.Length >= 9 && w < 800) echelle = Math.Max(0.5, w / 800.0);
     int iw = (int)Math.Round(w / echelle), ih = (int)Math.Round(h / echelle);
     using (var brut = new Bitmap(w, h, PixelFormat.Format24bppRgb)) {
       using (var g = Graphics.FromImage(brut)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
       using (var img = new Bitmap(iw, ih, PixelFormat.Format24bppRgb)) {
         using (var g = Graphics.FromImage(img)) {
-          g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-          g.DrawImage(brut, 0, 0, iw, ih);
+          // réduction nette : bicubique haute qualité, bords sans halo (l'ancien bilinéaire + JPEG 70 rendait le texte flou)
+          g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+          g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+          g.CompositingQuality = CompositingQuality.HighQuality;
+          g.SmoothingMode = SmoothingMode.HighQuality;
+          using (var attr = new ImageAttributes()) {
+            attr.SetWrapMode(WrapMode.TileFlipXY);
+            g.DrawImage(brut, new Rectangle(0, 0, iw, ih), 0, 0, w, h, GraphicsUnit.Pixel, attr);
+          }
           if (grille) {
             int pas = iw > 600 ? 100 : 50;
             using (var trait = new Pen(Color.FromArgb(90, 255, 0, 255), 1))
@@ -238,11 +247,8 @@ public static class Pilote {
             g.DrawLine(rouge, cx, cy - 11, cx, cy + 11);
           }
         }
-        ImageCodecInfo jpeg = null;
-        foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") jpeg = c;
-        var prm = new EncoderParameters(1);
-        prm.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 70L);
-        img.Save(sortie, jpeg, prm);
+        // PNG : texte net, et le coût en tokens dépend des pixels, pas du poids du fichier
+        img.Save(sortie, ImageFormat.Png);
       }
     }
     return ",\"ox\":" + x + ",\"oy\":" + y + ",\"w\":" + w + ",\"h\":" + h + ",\"iw\":" + iw + ",\"ih\":" + ih + ",\"echelle\":" + N(echelle);

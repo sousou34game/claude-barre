@@ -236,15 +236,15 @@ function reel(x: number, y: number) {
 }
 
 // ───────── voir ─────────
-async function capture($: $, o: { tous?: boolean; grille?: boolean; zone?: unknown; largeur?: unknown; qui?: string }): Promise<Bloc[]> {
+async function capture($: $, o: { tous?: boolean; grille?: boolean; zone?: unknown; largeur?: unknown; qui?: string; reelle?: [number, number, number, number] }): Promise<Bloc[]> {
   P.n = (P.n + 1) % 4
-  const sortie = `${P.dossier}/ecran-${P.n}.jpg`
+  const sortie = `${P.dossier}/ecran-${P.n}.png`
   const args: (string | number)[] = ['capture', sortie, borne(o.largeur, LARGEUR, 1600) || LARGEUR, o.tous ? 1 : 0, o.grille ? 1 : 0]
   if (Array.isArray(o.zone) && o.zone.length === 4 && P.carte) {
     const [x, y, w, h] = o.zone.map(Number) as [number, number, number, number]
     const a = reel(x, y)
     args.push(a.x, a.y, Math.round(w * P.carte.echelle), Math.round(h * P.carte.echelle))
-  }
+  } else if (o.reelle) args.push(...o.reelle)
   const r = await exe($, args)
   if (!r.ok) throw new Error(r.erreur ?? 'capture impossible')
   if (r.urgence) arreter($, 'souris dans le coin haut-gauche')
@@ -263,7 +263,7 @@ async function capture($: $, o: { tous?: boolean; grille?: boolean; zone?: unkno
   P.vues.set(qui, { cle, data: base64, t, dejaDit: false })
   return [
     { type: 'text', text: `Image ${r.iw}×${r.ih}${args.length > 5 ? ' (zoom sur la zone)' : ''}. Fenêtre : « ${r.titre ?? ''} ». x,y = pixels de cette image. Curseur = cercle rouge.${P.actif ? '' : ' PILOTE ARRÊTÉ : n’agis plus.'}` },
-    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64 } },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: base64 } },
   ]
 }
 
@@ -357,7 +357,7 @@ Ordre de préférence :
 1. Raccourcis et commandes directes : clavier touches (win+r, ctrl+l, alt+tab, k pour pause YouTube…), « start ms-settings:display » via win+r, ou PowerShell quand une commande fait le travail.
 2. souris avec cible:"nom du bouton" (UI Automation, marche aussi dans Chrome) : pas besoin de voir l'écran.
 3. elements avec filtre pour découvrir les noms disponibles.
-4. ecran (image) seulement si tu dois voir quelque chose de visuel ou si les noms ne suffisent pas ; zone:[x,y,w,h] pour zoomer, grille:true pour viser.
+4. ecran (image) seulement si tu dois voir quelque chose de visuel ou si les noms ne suffisent pas ; grille:true pour viser. Texte petit, flou ou détail à vérifier : ZOOME (zone:[x,y,w,h] ou cible:"nom") au lieu de deviner, c'est net et moins cher qu'une vue entière en grand.
 Garde voir:"titre" (défaut) et ne demande voir:"image" que quand le résultat doit être vérifié visuellement.
 Blender, jeux et logiciels 3D dessinent leur interface eux-mêmes : la liste d'éléments y est vide (images + x,y), et le clavier va à la zone SOUS LA SOURIS : place la souris (souris action:bouger) sur la zone avant de taper.
 Ne colle jamais via le presse-papiers sans avoir vérifié que la bonne fenêtre est au premier plan (titre renvoyé). Avant de finir, vérifie que tu n'as rien laissé tapé dans une autre fenêtre.
@@ -385,12 +385,14 @@ export const register: Register = on => {
 
     await $.tool.register({
       name: 'ecran', isDeferred: false,
-      description: 'Capture d’écran (image ~800 tokens : à utiliser en dernier recours). zone:[x,y,w,h] (pixels de la dernière image) pour zoomer.',
+      description: 'Capture d’écran nette (image ~800 tokens : à utiliser en dernier recours). Pour lire un détail ou un petit texte, ZOOME au lieu de deviner : zone:[x,y,w,h] (pixels de la dernière image) ou cible:"nom d’un élément" ; la zone revient en pixels réels, agrandie jusqu’à 2×. net:true = vue d’ensemble plus détaillée (~1 800 tokens).',
       inputSchema: {
         type: 'object',
         properties: {
           note: NOTE,
-          zone: { type: 'array', items: { type: 'number' }, description: '[x,y,w,h] dans la dernière image : zoom.' },
+          zone: { type: 'array', items: { type: 'number' }, description: '[x,y,w,h] dans la dernière image : zoom net.' },
+          cible: { type: 'string', description: 'Zoom autour de l’élément qui porte ce nom (bouton, champ, texte…), sans capture préalable.' },
+          net: { type: 'boolean', description: 'Écran entier en 1568 px au lieu de 1024 (plus de détails, ~2× plus cher).' },
           grille: { type: 'boolean', description: 'Repères tous les 100 px.' },
           tous: { type: 'boolean', description: 'Tous les écrans.' },
           attendre_ms: { type: 'number' },
@@ -558,7 +560,14 @@ async function oublierAgentsFinis($: $) {
 async function outil_ecran($: $, e: Record<string, unknown>): Promise<{ result: Bloc[] }> {
     note($, e.note)
     if (typeof e.attendre_ms === 'number') await pause($, borne(e.attendre_ms, 0, 10000))
-    return { result: await capture($, { tous: e.tous === true, grille: e.grille === true, zone: e.zone, qui: fil(e) }) }
+    let reelle: [number, number, number, number] | undefined
+    if (typeof e.cible === 'string' && e.cible.trim() && !Array.isArray(e.zone)) {
+      await lireElements($)
+      const t = trouver(e.cible.trim())
+      if (!t.elt) throw new Error(`aucun élément nommé « ${e.cible} » pour zoomer (essaie elements avec filtre, ou zone:[x,y,w,h])`)
+      reelle = [Math.max(0, t.elt[2] - 360), Math.max(0, t.elt[3] - 200), 720, 400]
+    }
+    return { result: await capture($, { tous: e.tous === true, grille: e.grille === true, zone: e.zone, reelle, largeur: e.net === true ? 1568 : undefined, qui: fil(e) }) }
   }
 
 async function outil_elements($: $, e: Record<string, unknown>): Promise<{ result: Bloc[] }> {
