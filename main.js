@@ -490,7 +490,8 @@ app.whenReady().then(() => {
   }
   tray = new Tray(nativeImage.createEmpty())
   tray.setToolTip(`Hey Claude · ${raccourciActif.replace('Control', 'Ctrl').replace('Space', 'Espace')}`)
-  tray.setContextMenu(Menu.buildFromTemplate([
+  construireMenu = () => tray.setContextMenu(Menu.buildFromTemplate([
+    ...(majPrete ? [{ label: `✨ Installer la nouvelle version (${majPrete.v})`, click: installerMaj }, { type: 'separator' }] : []),
     { label: `Ouvrir (${raccourciActif.replace('Control', 'Ctrl').replace('Space', 'Espace')})`, click: montrer },
     { label: 'Choisir la voix…', click: () => { montrer(); setTimeout(() => win.webContents.send('panneau-voix'), 350) } },
     { label: 'Voix naturelle (carte graphique)', type: 'checkbox', checked: CONFIG.voixNaturelle !== false, click: m => {
@@ -502,6 +503,8 @@ app.whenReady().then(() => {
     { type: 'separator' },
     { label: 'Quitter', click: () => app.quit() },
   ]))
+  construireMenu()
+  setTimeout(verifierMaj, 30000); setInterval(verifierMaj, 6 * 3600 * 1000)
   tray.on('click', montrer)
   installation().catch(err => noter('installation : ' + err)).finally(() => { serveurVoix(); serveurQwen() })
   demarrageAuto()
@@ -542,6 +545,45 @@ function coucou() {
   // première fois : on attend la fin du déploiement de la barre pour mesurer le logo
   win.webContents.executeJavaScript(`new Promise(ok => setTimeout(() => { const r = document.getElementById('orbe').getBoundingClientRect(); ok([r.left + r.width / 2, r.top]) }, 650))`)
     .then(pos => { posLogo = pos; lancer(pos) }).catch(err => noter('coucou : ' + err))
+}
+
+// ───────── mises à jour : nouvelle release GitHub → téléchargée en silence, installée en un clic ─────────
+const DEPOT = 'sousou34game/hey-claude'
+let majPrete = null, construireMenu = () => {}
+const plusRecente = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false }
+async function verifierMaj() {
+  if (!app.isPackaged || majPrete) return
+  try {
+    const h = { 'User-Agent': 'hey-claude', Accept: 'application/vnd.github+json' }
+    const r = await fetch(`https://api.github.com/repos/${DEPOT}/releases/latest`, { headers: h })
+    if (!r.ok) return
+    const j = await r.json(), v = String(j.tag_name || '').replace(/^v/, '')
+    if (!plusRecente(v, app.getVersion())) return
+    const a = (j.assets || []).find(x => /\.exe$/i.test(x.name))
+    if (!a) return
+    const dest = path.join(os.tmpdir(), a.name)
+    if (!fs.existsSync(dest) || fs.statSync(dest).size !== a.size) {
+      const d = await fetch(a.browser_download_url, { headers: { 'User-Agent': 'hey-claude' } })
+      if (!d.ok) return
+      fs.writeFileSync(dest + '.part', Buffer.from(await d.arrayBuffer()))
+      if (fs.statSync(dest + '.part').size !== a.size) return
+      fs.renameSync(dest + '.part', dest)
+    }
+    majPrete = { v, exe: dest }
+    noter('mise à jour prête : ' + v)
+    construireMenu()
+    if (Notification.isSupported()) {
+      const n = new Notification({ title: `Hey Claude ${v} est prête`, body: 'Clique ici pour l’installer (quelques secondes, Hey Claude redémarre tout seul).', icon: path.join(DOSSIER, 'build', 'icon.png') })
+      n.on('click', installerMaj); n.show()
+    }
+  } catch (err) { noter('mise à jour : ' + err) }
+}
+function installerMaj() {
+  if (!majPrete) return
+  noter('installation de la mise à jour ' + majPrete.v)
+  // installeur NSIS silencieux ; --force-run relance Hey Claude une fois installé
+  spawn(majPrete.exe, ['/S', '--force-run'], { detached: true, stdio: 'ignore' }).unref()
+  setTimeout(() => app.quit(), 300)
 }
 
 // ───────── premier lancement (version installée) : voix + plugins econome et pilote ─────────
