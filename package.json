@@ -24,8 +24,8 @@
       "voix_qwen.py"
     ],
     "asarUnpack": [
-      "voix.py",
-      "voix_qwen.py"
+      "*.py",
+      "**/*.py"
     ],
     "extraResources": [
       {
