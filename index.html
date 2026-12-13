@@ -602,6 +602,13 @@ function ajouterFichier(chemin) {
 document.addEventListener('dragenter', e => { e.preventDefault(); if (profondeur++ === 0) { corps.classList.add('survol'); B.glisse(true) } })
 document.addEventListener('dragleave', e => { if (--profondeur <= 0) { profondeur = 0; corps.classList.remove('survol'); B.glisse(false) } })
 document.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' })
+// Ctrl+V d'une image (capture d'écran…) : elle devient une pièce jointe
+saisie.addEventListener('paste', async e => {
+  const images = [...(e.clipboardData?.items || [])].filter(i => i.type.startsWith('image/')).map(i => i.getAsFile()).filter(Boolean)
+  if (!images.length) return
+  e.preventDefault()
+  for (const f of images) ajouterFichier(await B.collerImage(new Uint8Array(await f.arrayBuffer())))
+})
 document.addEventListener('drop', e => {
   e.preventDefault(); profondeur = 0; corps.classList.remove('survol'); B.glisse(false)
   for (const f of e.dataTransfer.files) ajouterFichier(B.chemin(f))

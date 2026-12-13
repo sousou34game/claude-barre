@@ -1,6 +1,6 @@
 // Hey Claude : app invisible. Raccourci global → logo + barre en bas au centre de l'écran,
 // la demande part à Claude Code (mode headless, avec tes plugins), la réponse s'affiche et est lue à voix haute.
-const { app, BrowserWindow, globalShortcut, ipcMain, screen, Tray, Menu, nativeImage, shell } = require('electron')
+const { app, BrowserWindow, globalShortcut, ipcMain, screen, Tray, Menu, nativeImage, shell, Notification } = require('electron')
 const { spawn, execFile } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -59,14 +59,24 @@ function creerFenetre() {
   win.webContents.on('will-navigate', e => e.preventDefault())
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   // clic ailleurs = la barre s'en va (Claude continue de travailler et de parler, Ctrl+Espace la ramène)
-  win.on('blur', () => setTimeout(() => { if (visible && !glisse && !win.isFocused()) cacher() }, 120))
   win.on('focus', () => { aEuFocus = true })
-  // filet : si Windows n'a pas donné le focus à l'ouverture, aucun « blur » n'arrive ; on surveille le premier plan
+  // clic ailleurs = la barre s'en va. Mais si la souris bouge juste après (on attrape un fichier pour le glisser
+  // dans la barre), on la laisse ouverte tant que la souris bouge. Surveille aussi le cas où Windows n'a jamais
+  // donné le focus à l'ouverture (aucun « blur » n'arrive alors).
+  let perdu = 0, p0 = null, pDer = null, dernierMouv = 0, bouge = false
   setInterval(() => {
-    if (!visible || glisse) return
-    if (win.isFocused()) { aEuFocus = true; return }
-    if (aEuFocus) cacher()
-  }, 300)
+    if (!visible || glisse) { perdu = 0; return }
+    if (win.isFocused()) { aEuFocus = true; perdu = 0; return }
+    if (!aEuFocus) return
+    const p = screen.getCursorScreenPoint(), t = Date.now()
+    if (!perdu) { perdu = t; p0 = pDer = p; dernierMouv = t; bouge = false; return }
+    if (Math.hypot(p.x - p0.x, p.y - p0.y) > 8) bouge = true
+    if (p.x !== pDer.x || p.y !== pDer.y) { dernierMouv = t; pDer = p }
+    // distance du curseur à la barre : un fichier glissé s'en rapproche, un clic ailleurs suivi d'un geste s'en éloigne
+    const b = win.getBounds(), dist = q => Math.hypot(Math.max(b.x - q.x, 0, q.x - b.x - b.width), Math.max(b.y - q.y, 0, q.y - b.y - b.height))
+    if (!bouge && t - perdu > 220) cacher()
+    else if (bouge && (t - dernierMouv > 2500 || dist(p) > dist(p0) + 60)) cacher()
+  }, 80)
 }
 let glisse = false, aEuFocus = false, ouvertA = 0
 
@@ -161,10 +171,17 @@ function demander(texte) {
     if (code && code !== 0 && !finRecue) envoyer({ k: 'erreur', t: erreurs.trim().split('\n').pop() || `Claude s'est arrêté (code ${code})` })
     envoyer({ k: 'fin' })
     finRecue = false
+    // la barre a été fermée pendant le travail : petite notification, un clic la rouvre sur la réponse
+    if (!visible && Notification.isSupported()) {
+      const corps = derniereReponse.replace(/```[\s\S]*?```/g, ' ').replace(/[*#`_>]/g, '').replace(/\s+/g, ' ').trim()
+      const n = new Notification({ title: 'Hey Claude a fini', body: corps.length > 180 ? corps.slice(0, 177) + '…' : corps || 'Réponse prête.', silent: true, icon: path.join(DOSSIER, 'build', 'icon.png') })
+      n.on('click', montrer); n.show()
+    }
+    derniereReponse = ''
   })
 }
 
-let finRecue = false
+let finRecue = false, derniereReponse = ''
 function traiter(j) {
   if (j.session_id) session.id = j.session_id
   const sous = !!j.parent_tool_use_id
@@ -188,6 +205,7 @@ function traiter(j) {
   }
   if (j.type === 'user') { images(j, sous); return }
   if (j.type === 'system' && j.subtype === 'ui_status' && j.text) { envoyer({ k: 'statut', t: j.text }); return }
+  if (j.type === 'result' && typeof j.result === 'string') derniereReponse = j.result
   if (j.type === 'result' || j.total_cost_usd !== undefined) {
     finRecue = true
     if (j.is_error) envoyer({ k: 'erreur', t: typeof j.result === 'string' ? j.result : 'erreur' })
@@ -427,6 +445,13 @@ ipcMain.on('taille', (_, h) => {
   if (b.height !== HAUTEUR) win.setBounds({ x: b.x, y: Math.round(zone.y + zone.height - HAUTEUR), width: LARGEUR, height: HAUTEUR })
 })
 ipcMain.on('demander', (_, t) => demander(t))
+// image collée dans la barre (Ctrl+V) : enregistrée en PNG, son chemin est joint à la demande
+ipcMain.handle('coller-image', (_, octets) => {
+  const dossier = path.join(DONNEES, 'collages'); fs.mkdirSync(dossier, { recursive: true })
+  const d = new Date(), z = n => String(n).padStart(2, '0')
+  const f = path.join(dossier, `capture ${z(d.getDate())}-${z(d.getMonth() + 1)} ${z(d.getHours())}h${z(d.getMinutes())}m${z(d.getSeconds())}.png`)
+  fs.writeFileSync(f, Buffer.from(octets)); return f
+})
 ipcMain.on('voix-annuler', () => annulerVoix())
 ipcMain.on('arreter', () => { arreter(); envoyer({ k: 'fin', arrete: true }) })
 ipcMain.on('nouvelle', () => { arreter(); session.id = null; session.conv = null })

@@ -4,7 +4,8 @@ Claude Code au clavier **et à la voix**, sur Windows, en un raccourci.
 
 - **Ctrl + Espace** : un logo Claude animé et une barre de saisie apparaissent en bas de l'écran.
 - Claude répond **à voix haute** avec des **voix naturelles locales** (Qwen3-TTS sur ta carte graphique NVIDIA : Malik, Hugo, Antoine, Léa, Camille, Jade), en flux : la voix démarre ~1 s après le texte. Sans carte NVIDIA : voix edge-tts. Le texte s'affiche en fondu, au rythme de la voix.
-- Glisse un fichier dans la barre : il est joint à ta demande (Claude reçoit son chemin).
+- Glisse un fichier dans la barre, ou colle une image (Ctrl + V) : il est joint à ta demande.
+- Barre fermée pendant que Claude travaille ? Une notification arrive quand il a fini (clic = la barre se rouvre).
 - Le bouton 🧠 montre son raisonnement et ses actions en direct.
 - Livrée avec deux plugins Claude Code :
   - **econome** : économise les tokens (cartes du code, choix automatique du modèle et de l'effort, compaction) ;

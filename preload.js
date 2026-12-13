@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('barre', {
   conversation: cle => ipcRenderer.invoke('conversation', cle),
   ouvrirCapture: f => ipcRenderer.send('ouvrir-capture', f),
   chemin: f => { try { return webUtils.getPathForFile(f) } catch { return '' } },
+  collerImage: o => ipcRenderer.invoke('coller-image', o),
   annulerVoix: () => ipcRenderer.send('voix-annuler'),
   glisse: v => ipcRenderer.send('glisse', v),
   log: t => ipcRenderer.send('log', t),
