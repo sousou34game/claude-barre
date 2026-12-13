@@ -139,7 +139,7 @@ async function lancerOverlay($: $) {
   await ecrireMaintenant($)
   // l'enfant vit tant que le module est chargé (un rechargement le relance)
   void (async () => {
-    try { for await (const _ of $.process.spawn({ argv: [P.overlayExe, P.overlay.replace(/\//g, '\\')] })) { /* rien à lire */ } }
+    try { for await (const _ of $.process.spawn({ argv: [P.overlayExe, P.overlay.replace(/\//g, '\\'), `${$.plugin.root}/hooks/voix`.replace(/\//g, '\\')] })) { /* rien à lire */ } }
     catch (err) { $.ui.log(`pilote overlay : ${err}`, { to: 'debug' }) }
   })()
 }

@@ -30,7 +30,7 @@ public static class Overlay {
   public static bool Pilote, AvecChat = true, AvecCadre = true, Travail;
   public static long Fin;
   public static string Etat = "";
-  public static string Vise = "", Bulle = "";
+  public static string Vise = "", Bulle = "", Sons = "";
   public static float E = 1f;   // échelle DPI
   public static List<KeyValuePair<string, string>> Messages = new List<KeyValuePair<string, string>>();
   static DateTime dernier = DateTime.MinValue;
@@ -42,6 +42,7 @@ public static class Overlay {
   public static int Main(string[] a) {
     if (a.Length < 1) return 1;
     Fichier = a[0];
+    if (a.Length > 1) Sons = a[1];   // dossier des petites répliques vocales du personnage (<clé>-<n>.wav + .txt)
     try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); } catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
     var verrou = new Mutex(false, "Local\\ClaudePiloteOverlay");
     try { if (!verrou.WaitOne(4000)) return 0; } catch (AbandonedMutexException) { }
@@ -247,8 +248,8 @@ public class Perso : Calque {
   public new bool Visible { get; private set; }
 
   public Perso() {
-    W = (int)(560 * E); H = (int)(190 * E);
-    cxL = W / 2f; cyL = H - 52 * E;
+    W = (int)(640 * E); H = (int)(280 * E);
+    cxL = W / 2f; cyL = H - 70 * E;
     // pas de WDA_EXCLUDEFROMCAPTURE : Shadow (PC cloud) prend la fenêtre pour une vidéo protégée et coupe l'image.
     // C'est pilote.exe qui cache ce personnage (trouvé par ce titre) pendant ses captures.
     Text = "Claude pilote personnage";
@@ -267,7 +268,7 @@ public class Perso : Calque {
 
   public void Montrer(bool v) {
     if (v && !Visible) {
-      Visible = true; tApparu = Overlay.Maintenant();
+      Visible = true; tApparu = Overlay.Maintenant(); salut = Replique("salut", "Je prends la main !");
       Natif.POINT c; GetCursorPos(out c);
       if (alpha < .05f) { px = tx = c.x + 40 * E; py = ty = c.y + 40 * E; vx = vy = 0; }
       base.Visible = true;
@@ -283,10 +284,10 @@ public class Perso : Calque {
       if (p.Length >= 6 && long.TryParse(p[0], out t) && float.TryParse(p[1], out x) && float.TryParse(p[2], out y)) {
         type = p[3]; float.TryParse(p[4], out x2); float.TryParse(p[5], out y2);
         tVise = Overlay.Maintenant();
+        phrase = Replique(type, "");
         if (x >= 0 && y >= 0 && type != "tape" && type != "voit" && type != "lit") {
           rx = x; ry = y;
-          // il se pose en bas à droite du point visé, sans le cacher
-          tx = x + 30 * E; ty = y + 34 * E;
+          Poser(x, y);
           if (type == "clic") tClic = tVise + 260;
         }
         ox2 = type == "glisser" ? x2 : -1; oy2 = type == "glisser" ? y2 : -1;
@@ -299,10 +300,43 @@ public class Perso : Calque {
     }
   }
 
+  // il se pose à côté du point visé sans le cacher : en bas à droite, ou de l'autre côté près d'un bord
+  void Poser(float x, float y) {
+    var ec = Screen.FromPoint(new Point((int)x, (int)y)).WorkingArea;
+    float dx = 44 * E, dy = 48 * E, marge = 60 * E;
+    if (x + dx + marge > ec.Right) dx = -dx;
+    if (y + dy + marge > ec.Bottom) dy = -dy;
+    tx = x + dx; ty = y + dy;
+  }
+
+  // petites répliques vocales (voix de petite fille, préparées à l'avance) : une variante au hasard,
+  // jamais deux sons trop rapprochés ; renvoie le texte de la réplique pour la bulle
+  string phrase = "", salut = "", travailAvant = "";
+  float curseurA;
+  long tSon;
+  System.Media.SoundPlayer lecteur;
+  string Replique(string cle, string defaut) {
+    try {
+      if (Overlay.Sons.Length == 0 || !Directory.Exists(Overlay.Sons)) return defaut;
+      var f = Directory.GetFiles(Overlay.Sons, cle + "-*.wav");
+      if (f.Length == 0) return defaut;
+      string w = f[hasard.Next(f.Length)], txt = Path.ChangeExtension(w, ".txt");
+      string dit = File.Exists(txt) ? File.ReadAllText(txt, Encoding.UTF8).Trim() : defaut;
+      long t = Overlay.Maintenant();
+      if (t - tSon > 1300) {
+        tSon = t;
+        if (lecteur != null) lecteur.Stop();
+        lecteur = new System.Media.SoundPlayer(w); lecteur.Play();
+      }
+      return dit;
+    } catch { return defaut; }
+  }
+
   string Dire(long t) {
-    if (t - tApparu < 2600) return "Je prends la main · souris en haut à gauche = stop";
+    if (t - tApparu < 2600) return (salut.Length > 0 ? salut : "Je prends la main !") + " · souris en haut à gauche = stop";
     if (texteBulle.Length > 0 && t - tBulle < 4500 && tBulle >= tVise - 400) return texteBulle;
     long a = t - tVise;
+    if (a < 3500 && phrase.Length > 0) return phrase;
     if (a < 3500) {
       switch (type) {
         case "clic": return a < 1400 ? "Ici !" : "Clic !";
@@ -326,7 +360,11 @@ public class Perso : Calque {
     float dt = 1f / 60f;
     alpha += (alphaCible - alpha) * .12f;
     // glisser : après l'arrivée au départ, il suit le geste jusqu'au point d'arrivée
-    if (ox2 >= 0 && t - tVise > 450) { tx = ox2 + 30 * E; ty = oy2 + 34 * E; rx = ox2; ry = oy2; ox2 = -1; }
+    if (ox2 >= 0 && t - tVise > 450) { Poser(ox2, oy2); rx = ox2; ry = oy2; ox2 = -1; }
+    // Claude a fini pendant qu'il est là : « Et voilà ! »
+    string tr = Overlay.Travail ? "1" : "0";
+    if (travailAvant == "1" && tr == "0" && Visible) { phrase = Replique("fin", "Et voilà !"); tVise = t; type = "fin"; }
+    travailAvant = tr;
     // ressort amorti (vif mais sans rebond excessif)
     float k = 70f, d = 13f;
     vx += ((tx - px) * k - vx * d) * dt; vy += ((ty - py) * k - vy * d) * dt;
@@ -346,13 +384,37 @@ public class Perso : Calque {
     float vitesse = (float)Math.Sqrt(vx * vx + vy * vy);
     float incl = Math.Max(-.35f, Math.Min(.35f, vx / (2400 * E)));   // penche dans le sens du mouvement
     float cx = cxL, cy = cyL + flotte;
-    float R = 25 * E * (1f + ecrase * .12f);
+    float R = 38 * E * (1f + ecrase * .12f);
     // onde de clic sur le point visé
     if (rx >= 0 && t >= tClic && t - tClic < 700) {
       float f = (t - tClic) / 700f;
       float ox = cxL + (rx - px), oy = cyL + (ry - py);
       using (var pen = new Pen(Teinte.A((int)(220 * (1 - f)), Teinte.Orange), 2.4f * E)) g.DrawEllipse(pen, ox - 6 * E - 26 * E * f, oy - 6 * E - 26 * E * f, 12 * E + 52 * E * f, 12 * E + 52 * E * f);
       using (var b = new SolidBrush(Teinte.A((int)(255 * (1 - f)), Teinte.OrangeClair))) g.FillEllipse(b, ox - 4 * E, oy - 4 * E, 8 * E, 8 * E);
+    }
+    // petit curseur fictif : sa pointe est EXACTEMENT sur le point visé, un bras le relie au personnage
+    long av = t - tVise;
+    bool pointe = rx >= 0 && av < 4000 && (type == "clic" || type == "bouger" || type == "molette" || type == "glisser" || type == "zoom");
+    curseurA += ((pointe ? 1f : 0f) - curseurA) * .18f;
+    if (curseurA > .02f) {
+      float ox = cxL + (rx - px), oy = cyL + (ry - py);
+      int A = (int)(curseurA * 255);
+      // bras : courbe douce du bord du corps vers la base du curseur
+      float bx = ox + 9 * E, by = oy + 15 * E;
+      float dxB = bx - cx, dyB = by - cy, nB = (float)Math.Sqrt(dxB * dxB + dyB * dyB) + .01f;
+      float sx = cx + dxB / nB * R * .75f, sy = cy + dyB / nB * R * .75f;
+      using (var pen = new Pen(Teinte.A(A * 200 / 255, Teinte.Orange), 3.2f * E)) {
+        pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+        g.DrawBezier(pen, sx, sy, sx + dxB * .25f, sy + dyB * .1f + 6 * E, bx - dxB * .2f, by + 4 * E, bx, by);
+      }
+      // flèche : crème bordée d'orange, légère ombre
+      float k = 1.25f * E * (1f + (type == "clic" && t >= tClic && t - tClic < 160 ? -.15f : 0f));
+      var pts = new PointF[] { new PointF(0, 0), new PointF(0, 17), new PointF(4.6f, 13.2f), new PointF(7.6f, 20), new PointF(10.6f, 18.6f), new PointF(7.7f, 12.1f), new PointF(13.2f, 12.1f) };
+      var ombre = new PointF[pts.Length]; var fl = new PointF[pts.Length];
+      for (int i = 0; i < pts.Length; i++) { fl[i] = new PointF(ox + pts[i].X * k, oy + pts[i].Y * k); ombre[i] = new PointF(fl[i].X + 1.5f * E, fl[i].Y + 2f * E); }
+      using (var b = new SolidBrush(Color.FromArgb(A * 70 / 255, 0, 0, 0))) g.FillPolygon(b, ombre);
+      using (var b = new SolidBrush(Teinte.A(A, Teinte.Creme))) g.FillPolygon(b, fl);
+      using (var pen = new Pen(Teinte.A(A, Teinte.Orange), 1.8f * E)) { pen.LineJoin = LineJoin.Round; g.DrawPolygon(pen, fl); }
     }
     // ombre portée + halo doux
     using (var b = new SolidBrush(Color.FromArgb(55, 0, 0, 0))) g.FillEllipse(b, cx - R * .8f, cyL + R * 1.15f, R * 1.6f, R * .38f);
@@ -415,24 +477,38 @@ public class Perso : Calque {
     Natif.ReleaseDC(IntPtr.Zero, ecran);
   }
 
+  // bulle de bande dessinée : crème, texte sombre et lisible, coins doux, petite queue vers le personnage
   void Bulle(Graphics g, string txt, float cx, float bas, float a, long t) {
-    if (txt.Length > 60) txt = txt.Substring(0, 59) + "…";
-    using (var f = Teinte.Police("Segoe UI Variable Text Semibold", 12.5f * E, FontStyle.Regular)) {
-      var sz = g.MeasureString(txt, f);
-      float w = sz.Width + 24 * E, h = sz.Height + 12 * E;
-      float x = Math.Max(4 * E, Math.Min(W - w - 4 * E, cx - w / 2)), y = bas - h - 8 * E + (1 - a) * 8 * E;
+    if (txt.Length > 90) txt = txt.Substring(0, 89) + "…";
+    using (var f = Teinte.Police("Segoe UI Variable Display Semibold", 16.5f * E, FontStyle.Regular)) {
+      var fmt = new StringFormat(); fmt.Alignment = StringAlignment.Center; fmt.LineAlignment = StringAlignment.Center;
+      float maxW = 330 * E;
+      var sz = g.MeasureString(txt, f, (int)maxW, fmt);
+      float padX = 18 * E, padY = 11 * E;
+      float w = sz.Width + 2 * padX, h = sz.Height + 2 * padY;
+      float monte = (1 - a) * 10 * E;
+      float x = Math.Max(6 * E, Math.Min(W - w - 6 * E, cx - w / 2)), y = bas - h - 12 * E + monte;
       var r = new RectangleF(x, y, w, h);
       int A = (int)(a * 255);
-      Teinte.Ombre(g, r, h / 2, 8 * E, (int)(90 * a));
-      using (var p = Teinte.Arrondi(r, h / 2)) {
-        using (var b = new LinearGradientBrush(r, Teinte.A(A * 245 / 255, Teinte.FondHaut), Teinte.A(A * 245 / 255, Teinte.FondBas), 90f)) g.FillPath(b, p);
-        using (var pen = new Pen(Teinte.A(A * 140 / 255, Teinte.Orange), 1.1f * E)) g.DrawPath(pen, p);
+      float rayon = Math.Min(16 * E, h / 2);
+      // forme : rectangle arrondi + queue, en un seul chemin (pas de couture)
+      float qx = Math.Max(x + rayon + 8 * E, Math.Min(x + w - rayon - 8 * E, cx));
+      using (var p = Teinte.Arrondi(r, rayon)) {
+        var queue = new GraphicsPath();
+        queue.AddBezier(qx - 9 * E, y + h - 1, qx - 4 * E, y + h + 4 * E, qx - 1 * E, y + h + 9 * E, qx + 3 * E, y + h + 12 * E);
+        queue.AddBezier(qx + 3 * E, y + h + 12 * E, qx + 2 * E, y + h + 6 * E, qx + 5 * E, y + h + 2 * E, qx + 10 * E, y + h - 1);
+        queue.CloseFigure();
+        var tout = new Region(p); tout.Union(queue);
+        // ombre douce
+        for (int i = 6; i >= 1; i--) {
+          var rr = new RectangleF(r.X - i * 1.6f * E, r.Y - i * 1.6f * E + 4 * E, r.Width + i * 3.2f * E, r.Height + i * 3.2f * E);
+          using (var po = Teinte.Arrondi(rr, rayon + i * 1.6f * E)) using (var bo = new SolidBrush(Color.FromArgb((int)(a * 7 * (7 - i)), 0, 0, 0))) g.FillPath(bo, po);
+        }
+        using (var b = new LinearGradientBrush(new RectangleF(x, y, w, h + 12 * E), Teinte.A(A, Color.FromArgb(252, 249, 244)), Teinte.A(A, Color.FromArgb(240, 234, 224)), 90f)) g.FillRegion(b, tout);
+        using (var pen = new Pen(Teinte.A(A * 70 / 255, Teinte.Orange), 1.2f * E)) { g.DrawPath(pen, p); }
+        queue.Dispose(); tout.Dispose();
       }
-      // petite queue de bulle vers le personnage
-      float qx = Math.Max(x + h / 2, Math.Min(x + w - h / 2, cx));
-      var queue = new PointF[] { new PointF(qx - 6 * E, y + h - 1), new PointF(qx + 6 * E, y + h - 1), new PointF(qx, y + h + 7 * E) };
-      using (var b = new SolidBrush(Teinte.A(A * 245 / 255, Teinte.FondBas))) g.FillPolygon(b, queue);
-      using (var b = new SolidBrush(Teinte.A(A, Teinte.Creme))) g.DrawString(txt, f, b, x + 12 * E, y + 6 * E);
+      using (var b = new SolidBrush(Teinte.A(A, Color.FromArgb(38, 33, 29)))) g.DrawString(txt, f, b, r, fmt);
     }
   }
 }
