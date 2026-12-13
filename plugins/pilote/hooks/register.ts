@@ -467,7 +467,7 @@ export const register: Register = on => {
     const ov = await $.fs.stat(`${$.plugin.root}/hooks/overlay.cs`)
     P.overlayExe = `${P.dossier}/overlay-${ov.size}-${Math.round(ov.mtimeMs)}.exe`
     P.overlay = `${P.dossier}/overlay.txt`
-    P.avecChat = ((await $.store.get('chat')) as boolean | undefined) ?? true
+    P.avecChat = false   // chat retiré (la barre Claude le remplace)
     P.avecCadre = ((await $.store.get('cadre')) as boolean | undefined) ?? true
     $.clock.after(300, () => { void lancerOverlay($).catch(err => $.ui.log(`pilote overlay : ${err}`)) })
     $.clock.every(20000, () => { void oublierAgentsFinis($).then(() => ecrireMaintenant($)).catch(() => {}) })   // signe de vie

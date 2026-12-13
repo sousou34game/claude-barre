@@ -1,7 +1,7 @@
 // Overlay du plugin pilote (Windows) : compilé en overlay.exe (csc .NET Framework 4, C# 5).
 //   overlay.exe <fichier overlay.txt>
 // 1) Halo orange Claude autour de l'écran + pastille « Claude pilote le PC » tant que Claude pilote.
-// 2) Panneau de chat (bas-droite), coins arrondis et ombre douce : ce que Claude pense et fait, en direct.
+// 2) (panneau de chat désactivé : remplacé par la barre Claude)
 // Fenêtres « layered » à alpha par pixel (UpdateLayeredWindow) : elles laissent passer les clics
 // et ne prennent jamais le focus.
 // Fichier lu toutes les 200 ms, écrit par register.ts :
@@ -54,7 +54,8 @@ public static class Overlay {
       if (Vie > 0 && t - Vie > 120000) { Application.Exit(); return; }   // session disparue
       cadre.Montrer(AvecCadre && (Pilote || (Actif > 0 && t - Actif < 15000)));
       // chat visible seulement quand Claude PILOTE le PC (pas quand il réfléchit ou code seul), + 10 s pour lire la fin
-      bool voirChat = AvecChat && Vie > 0 && (Pilote || (Actif > 0 && t - Actif < 10000));
+      // chat retiré : la barre Claude affiche déjà ce que Claude dit, fait et voit
+      bool voirChat = false;
       if (voirChat != chat.Visible) { if (voirChat) chat.Rendre(); chat.Visible = voirChat; }
       else if (change && chat.Visible) chat.Rendre();
     };
