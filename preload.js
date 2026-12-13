@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 contextBridge.exposeInMainWorld('barre', {
   taille: h => ipcRenderer.send('taille', h),
@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('barre', {
   historique: () => ipcRenderer.invoke('historique'),
   conversation: cle => ipcRenderer.invoke('conversation', cle),
   ouvrirCapture: f => ipcRenderer.send('ouvrir-capture', f),
+  chemin: f => { try { return webUtils.getPathForFile(f) } catch { return '' } },
+  glisse: v => ipcRenderer.send('glisse', v),
   log: t => ipcRenderer.send('log', t),
   sur: (canal, f) => ipcRenderer.on(canal, (_, m) => f(m)),
 })

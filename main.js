@@ -53,8 +53,20 @@ function creerFenetre() {
   })
   win.setAlwaysOnTop(true, 'screen-saver')
   win.loadFile(path.join(DOSSIER, 'index.html'))
-  win.on('blur', () => { if (visible && !occupe && !parle) cacher() })
+  // un fichier lâché ne doit jamais remplacer la page
+  win.webContents.on('will-navigate', e => e.preventDefault())
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  // clic ailleurs = la barre s'en va (Claude continue de travailler et de parler, Ctrl+Espace la ramène)
+  win.on('blur', () => setTimeout(() => { if (visible && !glisse && !win.isFocused()) cacher() }, 120))
+  win.on('focus', () => { aEuFocus = true })
+  // filet : si Windows n'a pas donné le focus à l'ouverture, aucun « blur » n'arrive ; on surveille le premier plan
+  setInterval(() => {
+    if (!visible || glisse) return
+    if (win.isFocused()) { aEuFocus = true; return }
+    if (aEuFocus) cacher()
+  }, 300)
 }
+let glisse = false, aEuFocus = false, ouvertA = 0
 
 function placer() {
   const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
@@ -66,11 +78,13 @@ function placer() {
 function montrer() {
   placer()
   visible = true
+  aEuFocus = false; ouvertA = Date.now()
   win.showInactive()
   win.show()
   win.focus()
   app.focus({ steal: true })
   win.webContents.send('ouvrir')
+  for (const ms of [60, 200, 500]) setTimeout(() => { if (visible && !win.isFocused() && !glisse) { win.focus(); app.focus({ steal: true }) } }, ms)
 }
 
 function cacher() {
@@ -375,6 +389,7 @@ ipcMain.handle('conversation', (_, cle) => {
 })
 ipcMain.on('ouvrir-capture', (_, f) => { if (typeof f === 'string' && path.resolve(f).startsWith(path.resolve(CAPTURES))) shell.openPath(f) })
 ipcMain.on('cacher', () => cacher())
+ipcMain.on('glisse', (_, v) => { glisse = v; if (!v && visible) { win.focus(); app.focus({ steal: true }) } })
 ipcMain.on('parle', (_, v) => { parle = v; noter(`parole ${v}`); if (!v && visible && !occupe && win && !win.isFocused()) setTimeout(() => { if (!parle && !occupe && !win.isFocused()) cacher() }, 6000) })
 ipcMain.on('log', (_, t) => noter('page ' + t))
 ipcMain.on('dictee', () => dictee())

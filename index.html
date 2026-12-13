@@ -155,6 +155,17 @@
   #barre > * { opacity: 0; transition: opacity .25s ease; }
   body.ouvert #barre > * { opacity: 1; transition-delay: .3s; }
 
+  #pieces { display: flex; gap: 6px; flex-shrink: 1; min-width: 0; overflow: hidden; }
+  #pieces:empty { display: none; }
+  .piece { display: flex; align-items: center; gap: 6px; max-width: 170px; height: 32px; padding: 0 6px 0 10px; border-radius: 16px;
+    background: color-mix(in srgb, var(--claude) 16%, transparent); color: var(--texte); font-size: 13.5px; white-space: nowrap;
+    animation: piece-arrive .35s var(--doux-sortie); flex-shrink: 0; }
+  .piece span { overflow: hidden; text-overflow: ellipsis; }
+  .piece button { border: 0; background: none; color: inherit; opacity: .6; cursor: pointer; font-size: 15px; padding: 0 2px; line-height: 1; }
+  .piece button:hover { opacity: 1; }
+  @keyframes piece-arrive { from { opacity: 0; transform: scale(.85); } }
+  body.survol #barre { border-color: var(--claude); box-shadow: var(--ombre), 0 0 0 4px color-mix(in srgb, var(--claude) 25%, transparent); }
+
   #saisie {
     flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: 0; color: var(--texte);
     font: inherit; font-size: 16.5px; letter-spacing: .005em; user-select: text;
@@ -212,6 +223,7 @@
   <div id="ligne">
     <div id="orbe" class="ui" title="Claude"><canvas id="logo" width="92" height="92"></canvas></div>
     <form id="barre" class="ui" autocomplete="off">
+      <div id="pieces"></div>
       <input id="saisie" placeholder="Demande à Claude…" spellcheck="false">
       <button type="button" class="bouton" id="micro" aria-label="Dicter (Win + H)" data-info="Dicter (Win + H)">
         <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
@@ -528,7 +540,29 @@ function parlerLaSuite(tout) {
 }
 let minuteurParole = 0
 
-function majEnvoyer() { envoyerBtn.disabled = !(occupe || VOIX.enCours() || saisie.value.trim()) }
+function majEnvoyer() { envoyerBtn.disabled = !(occupe || VOIX.enCours() || saisie.value.trim() || fichiers.length) }
+
+// ───────── fichiers glissés dans la barre ─────────
+let fichiers = [], profondeur = 0
+function viderPieces() { fichiers = []; $('#pieces').innerHTML = ''; majEnvoyer() }
+function ajouterFichier(chemin) {
+  if (!chemin || fichiers.includes(chemin)) return
+  fichiers.push(chemin)
+  const el = document.createElement('div'); el.className = 'piece'; el.title = chemin
+  const nom = document.createElement('span'); nom.textContent = chemin.split(/[\/]/).pop()
+  const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'Retirer')
+  x.onclick = () => { fichiers = fichiers.filter(f => f !== chemin); el.remove(); majEnvoyer(); saisie.focus() }
+  el.append(nom, x); $('#pieces').append(el); majEnvoyer()
+}
+document.addEventListener('dragenter', e => { e.preventDefault(); if (profondeur++ === 0) { corps.classList.add('survol'); B.glisse(true) } })
+document.addEventListener('dragleave', e => { if (--profondeur <= 0) { profondeur = 0; corps.classList.remove('survol'); B.glisse(false) } })
+document.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' })
+document.addEventListener('drop', e => {
+  e.preventDefault(); profondeur = 0; corps.classList.remove('survol'); B.glisse(false)
+  for (const f of e.dataTransfer.files) ajouterFichier(B.chemin(f))
+  if (!e.dataTransfer.files.length) { const t = e.dataTransfer.getData('text/plain'); if (t) saisie.value += (saisie.value ? ' ' : '') + t.trim() }
+  saisie.focus()
+})
 function activite(t) { $('#activite-texte').textContent = t }
 function ligneJournal(classe, t) {
   const d = document.createElement('div'); d.className = classe; d.textContent = t
@@ -582,7 +616,7 @@ B.sur('claude', m => {
 $('#barre').addEventListener('submit', e => {
   e.preventDefault()
   if (occupe || VOIX.enCours()) { B.arreter(); VOIX.stop(); occupe = false; corps.classList.remove('occupe'); LOGO.etat('repos'); ditJusqua = brut.length; toutMontrer(); majEnvoyer(); return }
-  const t = saisie.value.trim()
+  const t = saisie.value.trim() || (fichiers.length ? 'Regarde ' + (fichiers.length > 1 ? 'ces fichiers.' : 'ce fichier.') : '')
   if (!t) return
   if (histoOuvert()) {
     const premier = $('#liste-histo .histo-ligne')
@@ -597,7 +631,12 @@ $('#barre').addEventListener('submit', e => {
   montrerReponse()
   ligneJournal('statut', '— ' + t)
   saisie.value = ''
-  B.demander(t)
+  B.demander(fichiers.length ? 'Fichiers joints (chemins) :
+' + fichiers.map(f => '- ' + f).join('
+') + '
+
+' + t : t)
+  viderPieces()
 })
 saisie.addEventListener('input', () => { majEnvoyer(); rappel = -1; if (histoOuvert()) listeHisto() })
 
@@ -606,6 +645,7 @@ let demandes = [], rappel = -1, brouillon = '', histoDonnees = { conversations: 
 B.historique().then(h => { histoDonnees = h; demandes = h.demandes })
 // ↑ / ↓ : demandes précédentes, comme dans un terminal
 saisie.addEventListener('keydown', e => {
+  if (e.key === 'Backspace' && !saisie.value && fichiers.length) { $('#pieces .piece:last-child button').click(); return }
   if (histoOuvert()) {
     if (e.key === 'ArrowDown') { const p = $('#liste-histo .histo-ligne'); if (p) { e.preventDefault(); p.focus() } }
     return
