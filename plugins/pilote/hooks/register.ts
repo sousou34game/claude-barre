@@ -38,6 +38,9 @@ const P = {
   agentsPilote: new Set<string>(),
   fil: [] as [string, string][],
   aEcrire: false,
+  // personnage Claude de l'overlay : où il va (pixels réels), ce qu'il fait, ce qu'il dit
+  vise: { t: 0, x: -1, y: -1, k: '', x2: -1, y2: -1 },
+  bulle: { t: 0, texte: '' },
   // dernière image envoyée à chaque fil (agentId, ou 'principal') : pour ne pas renvoyer un écran identique
   vues: new Map<string, { cle: string; data: string; t: number; dejaDit: boolean }>(),
 }
@@ -101,10 +104,26 @@ async function menage($: $) {
 async function exe($: $, args: (string | number)[]): Promise<Rep> {
   await compiler($)
   P.derniereAction = await $.clock.now()
-  ecrireOverlay($)
+  await viser($, args)
   const r = await $.process.run([P.exe, ...args.map(String)], { timeoutMs: 30000 })
   const ligne = r.stdout.trim().split(/\r?\n/).pop() ?? ''
   try { return JSON.parse(ligne) as Rep } catch { throw new Error(`pilote.exe (code ${r.exitCode}) : ${(r.stderr || r.stdout).trim().slice(0, 600)}`) }
+}
+
+// le personnage file vers la cible AVANT l'action (on lui laisse le temps d'arriver : le geste paraît voulu)
+async function viser($: $, args: (string | number)[]) {
+  const k = String(args[0]), t = P.derniereAction, n = (i: number) => Number(args[i])
+  let attendre = 0
+  if (k === 'clic' || k === 'bouger' || k === 'molette') { P.vise = { t, x: n(1), y: n(2), k, x2: -1, y2: -1 }; attendre = 280 }
+  else if (k === 'glisser') { P.vise = { t, x: n(1), y: n(2), k, x2: n(3), y2: n(4) }; attendre = 280 }
+  else if (k === 'texte' || k === 'touches') P.vise = { ...P.vise, t, k: 'tape' }
+  else if (k === 'capture') {
+    if (args.length > 8) P.vise = { t, x: n(5) + n(7) / 2, y: n(6) + n(8) / 2, k: 'zoom', x2: -1, y2: -1 }
+    else P.vise = { ...P.vise, t, k: 'voit' }
+  } else if (k === 'elements' || k === 'focus' || k === 'fenetres') P.vise = { ...P.vise, t, k: 'lit' }
+  else { ecrireOverlay($); return }
+  await ecrireMaintenant($).catch(() => {})
+  if (attendre) await pause($, attendre)
 }
 
 // ───────── overlay : cadre jaune + chat transparent (overlay.exe lit overlay.txt) ─────────
@@ -138,6 +157,8 @@ async function ecrireMaintenant($: $) {
     `VIE ${t}`, `ACTIF ${P.derniereAction}`, `PILOTE ${pilote ? 1 : 0}`, `ETAT ${etatTexte()}`,
     `OPT ${P.avecChat ? 1 : 0} ${P.avecCadre ? 1 : 0}`,
     `TRAVAIL ${P.tourPrincipal || P.agents.size > 0 ? 1 : 0} ${P.finMs}`,
+    `VISE ${P.vise.t} ${P.vise.x} ${P.vise.y} ${P.vise.k || '-'} ${P.vise.x2} ${P.vise.y2}`,
+    `BULLE ${P.bulle.t} ${P.bulle.texte.replace(/\s+/g, ' ')}`,
     ...P.fil.map(([k, s]) => `M ${k} ${s}`), 'FIN',
   ]
   await $.fs.write(P.overlay, lignes.join('\n') + '\n')
@@ -366,7 +387,11 @@ Si une méthode échoue deux fois, change de méthode. Si un outil dit ARRÊT D'
 Réponse finale : 1 à 3 phrases, ce qui a été fait et l'état final.`
 
 // un outil qui échoue renvoie son message au modèle (au lieu d'un refus muet)
-function note($: $, t: unknown) { if (typeof t === 'string' && t.trim()) $.ui.status(`pilote · ${t.trim().slice(0, 80)}`) }
+function note($: $, t: unknown) {
+  if (typeof t !== 'string' || !t.trim()) return
+  $.ui.status(`pilote · ${t.trim().slice(0, 80)}`)
+  P.bulle = { t: Date.now(), texte: t.trim().slice(0, 70) }   // le personnage le dit dans sa bulle
+}
 
 function refus(err: unknown) {
   return { deny: `pilote : ${err instanceof Error ? err.message : String(err)}` }

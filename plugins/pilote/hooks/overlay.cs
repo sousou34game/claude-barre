@@ -1,11 +1,14 @@
 // Overlay du plugin pilote (Windows) : compilé en overlay.exe (csc .NET Framework 4, C# 5).
 //   overlay.exe <fichier overlay.txt>
-// 1) Halo orange Claude autour de l'écran + pastille « Claude pilote le PC » tant que Claude pilote.
+// 1) Un petit personnage Claude (l'étincelle, avec des yeux) file vers l'endroit où Claude regarde ou clique,
+//    avec des bulles (« Je regarde… », « Clic ! », la note de l'action). Invisible pour les captures d'écran
+//    (WDA_EXCLUDEFROMCAPTURE) : Claude voit l'écran normalement.
 // 2) (panneau de chat désactivé : remplacé par la barre Claude)
 // Fenêtres « layered » à alpha par pixel (UpdateLayeredWindow) : elles laissent passer les clics
 // et ne prennent jamais le focus.
 // Fichier lu toutes les 200 ms, écrit par register.ts :
-//   VIE <ms> | ACTIF <ms> | PILOTE 0|1 | ETAT <texte> | OPT <chat 0|1> <cadre 0|1> | M <type> <texte>… | FIN
+//   VIE <ms> | ACTIF <ms> | PILOTE 0|1 | ETAT <texte> | OPT <chat 0|1> <cadre 0|1> | M <type> <texte>…
+//   VISE <t> <x> <y> <clic|bouger|molette|glisser|tape|voit|zoom|lit> <x2> <y2> | BULLE <t> <texte> | FIN
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -27,6 +30,7 @@ public static class Overlay {
   public static bool Pilote, AvecChat = true, AvecCadre = true, Travail;
   public static long Fin;
   public static string Etat = "";
+  public static string Vise = "", Bulle = "";
   public static float E = 1f;   // échelle DPI
   public static List<KeyValuePair<string, string>> Messages = new List<KeyValuePair<string, string>>();
   static DateTime dernier = DateTime.MinValue;
@@ -44,15 +48,16 @@ public static class Overlay {
     using (var g = Graphics.FromHwnd(IntPtr.Zero)) E = Math.Max(1f, g.DpiX / 96f);
 
     Application.EnableVisualStyles();
-    var cadre = new Cadre();
+    var perso = new Perso();
     var chat = new Chat();
     var minuterie = new System.Windows.Forms.Timer();
-    minuterie.Interval = 200;
+    minuterie.Interval = 50;
     minuterie.Tick += delegate {
       bool change = Lire();
       long t = Maintenant();
       if (Vie > 0 && t - Vie > 120000) { Application.Exit(); return; }   // session disparue
-      cadre.Montrer(AvecCadre && (Pilote || (Actif > 0 && t - Actif < 15000)));
+      perso.Montrer(AvecCadre && (Pilote || (Actif > 0 && t - Actif < 15000)));
+      if (change) perso.Lire();
       // chat visible seulement quand Claude PILOTE le PC (pas quand il réfléchit ou code seul), + 10 s pour lire la fin
       // chat retiré : la barre Claude affiche déjà ce que Claude dit, fait et voit
       bool voirChat = false;
@@ -62,9 +67,9 @@ public static class Overlay {
     minuterie.Start();
     // animations : halo qui respire, logo qui tourne pendant que Claude travaille
     var anim = new System.Windows.Forms.Timer();
-    anim.Interval = 70;
+    anim.Interval = 16;
     anim.Tick += delegate {
-      if (cadre.Visible) cadre.Respirer();
+      perso.Pas();
       if (chat.Visible && Travaille()) chat.Rendre();
     };
     anim.Start();
@@ -91,6 +96,8 @@ public static class Overlay {
         else if (l.StartsWith("ETAT ")) Etat = l.Substring(5);
         else if (l.StartsWith("OPT ")) { var p = l.Split(' '); AvecChat = p.Length > 1 && p[1] == "1"; AvecCadre = p.Length > 2 && p[2] == "1"; }
         else if (l.StartsWith("TRAVAIL ")) { var p = l.Split(' '); Travail = p.Length > 1 && p[1] == "1"; if (p.Length > 2) long.TryParse(p[2], out Fin); }
+        else if (l.StartsWith("VISE ")) Vise = l.Substring(5);
+        else if (l.StartsWith("BULLE ")) Bulle = l.Substring(6);
         else if (l.StartsWith("M ") && l.Length > 4) msgs.Add(new KeyValuePair<string, string>(l.Substring(2, 1), l.Substring(4)));
       }
       Messages = msgs;
@@ -213,7 +220,224 @@ public class Couche : Calque {
   protected override void Dispose(bool d) { Liberer(); base.Dispose(d); }
 }
 
-// Halo orange sur les bords de l'écran + pastille en haut au centre
+// ───────── le personnage Claude ─────────
+// Fenêtre layered dessinée directement dans une section DIB (pas d'allocation par image), déplacée par
+// UpdateLayeredWindow. Ressort amorti vers la cible, yeux qui regardent où il va, clignements, bulles.
+public class Perso : Calque {
+  [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint a);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFO bi, uint u, out IntPtr bits, IntPtr s, uint o);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out Natif.POINT p);
+  [StructLayout(LayoutKind.Sequential)] struct BITMAPINFO {
+    public int biSize, biWidth, biHeight; public short biPlanes, biBitCount; public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant, bmiColors;
+  }
+  readonly float E = Overlay.E;
+  readonly int W, H;
+  readonly float cxL, cyL;        // position du personnage dans la fenêtre
+  IntPtr memDc, hBmp, bits;
+  Bitmap toile;
+  // état
+  float px, py, vx, vy, tx, ty;   // position, vitesse, cible (écran)
+  float alpha, alphaCible;        // fondu d'apparition
+  float ecrase;                   // « squash » au clic
+  string vise = "", bulle = "", type = "";
+  long tVise, tBulle, tApparu, tClic, tClign;
+  float ox2 = -1, oy2 = -1;       // fin d'un glisser
+  float rx = -1, ry = -1;         // point visé (onde de clic)
+  string texteBulle = ""; float bulleA;
+  readonly Random hasard = new Random();
+  public new bool Visible { get; private set; }
+
+  public Perso() {
+    W = (int)(560 * E); H = (int)(190 * E);
+    cxL = W / 2f; cyL = H - 52 * E;
+    Text = "Claude";
+    var h = Handle;
+    try { SetWindowDisplayAffinity(h, 0x11); } catch { }   // WDA_EXCLUDEFROMCAPTURE : absent des captures
+    IntPtr ecran = Natif.GetDC(IntPtr.Zero);
+    memDc = Natif.CreateCompatibleDC(ecran);
+    var bi = new BITMAPINFO(); bi.biSize = 40; bi.biWidth = W; bi.biHeight = -H; bi.biPlanes = 1; bi.biBitCount = 32;
+    hBmp = CreateDIBSection(ecran, ref bi, 0, out bits, IntPtr.Zero, 0);
+    Natif.SelectObject(memDc, hBmp);
+    Natif.ReleaseDC(IntPtr.Zero, ecran);
+    toile = new Bitmap(W, H, W * 4, PixelFormat.Format32bppPArgb, bits);
+    Natif.POINT c; GetCursorPos(out c);
+    px = tx = c.x + 40 * E; py = ty = c.y + 40 * E;
+    tClign = Overlay.Maintenant() + 2500;
+  }
+
+  public void Montrer(bool v) {
+    if (v && !Visible) {
+      Visible = true; tApparu = Overlay.Maintenant();
+      Natif.POINT c; GetCursorPos(out c);
+      if (alpha < .05f) { px = tx = c.x + 40 * E; py = ty = c.y + 40 * E; vx = vy = 0; }
+      base.Visible = true;
+    } else if (!v && Visible) Visible = false;
+    alphaCible = Visible ? 1f : 0f;
+  }
+
+  public void Lire() {
+    if (Overlay.Vise != vise) {
+      vise = Overlay.Vise;
+      var p = vise.Split(' ');
+      long t; float x, y, x2, y2;
+      if (p.Length >= 6 && long.TryParse(p[0], out t) && float.TryParse(p[1], out x) && float.TryParse(p[2], out y)) {
+        type = p[3]; float.TryParse(p[4], out x2); float.TryParse(p[5], out y2);
+        tVise = Overlay.Maintenant();
+        if (x >= 0 && y >= 0 && type != "tape" && type != "voit" && type != "lit") {
+          rx = x; ry = y;
+          // il se pose en bas à droite du point visé, sans le cacher
+          tx = x + 30 * E; ty = y + 34 * E;
+          if (type == "clic") tClic = tVise + 260;
+        }
+        ox2 = type == "glisser" ? x2 : -1; oy2 = type == "glisser" ? y2 : -1;
+      }
+    }
+    if (Overlay.Bulle != bulle) {
+      bulle = Overlay.Bulle;
+      int i = bulle.IndexOf(' ');
+      if (i > 0 && bulle.Length > i + 1) { texteBulle = bulle.Substring(i + 1).Trim(); tBulle = Overlay.Maintenant(); }
+    }
+  }
+
+  string Dire(long t) {
+    if (t - tApparu < 2600) return "Je prends la main · souris en haut à gauche = stop";
+    if (texteBulle.Length > 0 && t - tBulle < 4500 && tBulle >= tVise - 400) return texteBulle;
+    long a = t - tVise;
+    if (a < 3500) {
+      switch (type) {
+        case "clic": return a < 1400 ? "Ici !" : "Clic !";
+        case "bouger": return "Par là…";
+        case "molette": return "Je fais défiler…";
+        case "glisser": return "Je déplace ça…";
+        case "tape": return "J'écris…";
+        case "voit": return "Je regarde…";
+        case "zoom": return "Je regarde de plus près…";
+        case "lit": return "Je lis les boutons…";
+      }
+    }
+    if (texteBulle.Length > 0 && t - tBulle < 4500) return texteBulle;
+    if (Overlay.Travaille()) return "Hmm…";
+    return "";
+  }
+
+  public void Pas() {
+    if (!Visible && alpha <= 0.01f) { if (base.Visible) base.Visible = false; return; }
+    long t = Overlay.Maintenant();
+    float dt = 1f / 60f;
+    alpha += (alphaCible - alpha) * .12f;
+    // glisser : après l'arrivée au départ, il suit le geste jusqu'au point d'arrivée
+    if (ox2 >= 0 && t - tVise > 450) { tx = ox2 + 30 * E; ty = oy2 + 34 * E; rx = ox2; ry = oy2; ox2 = -1; }
+    // ressort amorti (vif mais sans rebond excessif)
+    float k = 70f, d = 13f;
+    vx += ((tx - px) * k - vx * d) * dt; vy += ((ty - py) * k - vy * d) * dt;
+    px += vx * dt; py += vy * dt;
+    if (t >= tClic && t - tClic < 60) ecrase = 1f;
+    ecrase *= .86f;
+    if (t > tClign + 160) tClign = t + 2200 + hasard.Next(2600);
+    Dessiner(t);
+  }
+
+  void Dessiner(long t) {
+    var g = Graphics.FromImage(toile);
+    g.Clear(Color.Transparent);
+    g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+    double s = t / 1000.0;
+    float flotte = (float)Math.Sin(s * 2.4) * 3.2f * E;
+    float vitesse = (float)Math.Sqrt(vx * vx + vy * vy);
+    float incl = Math.Max(-.35f, Math.Min(.35f, vx / (2400 * E)));   // penche dans le sens du mouvement
+    float cx = cxL, cy = cyL + flotte;
+    float R = 25 * E * (1f + ecrase * .12f);
+    // onde de clic sur le point visé
+    if (rx >= 0 && t >= tClic && t - tClic < 700) {
+      float f = (t - tClic) / 700f;
+      float ox = cxL + (rx - px), oy = cyL + (ry - py);
+      using (var pen = new Pen(Teinte.A((int)(220 * (1 - f)), Teinte.Orange), 2.4f * E)) g.DrawEllipse(pen, ox - 6 * E - 26 * E * f, oy - 6 * E - 26 * E * f, 12 * E + 52 * E * f, 12 * E + 52 * E * f);
+      using (var b = new SolidBrush(Teinte.A((int)(255 * (1 - f)), Teinte.OrangeClair))) g.FillEllipse(b, ox - 4 * E, oy - 4 * E, 8 * E, 8 * E);
+    }
+    // ombre portée + halo doux
+    using (var b = new SolidBrush(Color.FromArgb(55, 0, 0, 0))) g.FillEllipse(b, cx - R * .8f, cyL + R * 1.15f, R * 1.6f, R * .38f);
+    float rh = R * 1.9f;
+    using (var chemin = new GraphicsPath()) {
+      chemin.AddEllipse(cx - rh, cy - rh, 2 * rh, 2 * rh);
+      using (var b = new PathGradientBrush(chemin)) {
+        b.CenterColor = Teinte.A(Overlay.Travaille() ? 95 : 70, Teinte.Orange);
+        b.SurroundColors = new Color[] { Teinte.A(0, Teinte.Orange) };
+        var mel = new Blend(); mel.Positions = new float[] { 0f, .5f, 1f }; mel.Factors = new float[] { 0f, .75f, 1f };
+        b.Blend = mel;
+        g.FillEllipse(b, cx - rh, cy - rh, 2 * rh, 2 * rh);
+      }
+    }
+    // corps : l'étincelle Claude qui tourne doucement (plus vite quand il se déplace)
+    var etat = g.Save();
+    g.TranslateTransform(cx, cy); g.RotateTransform(incl * 57.3f); g.ScaleTransform(1f + ecrase * .18f, 1f - ecrase * .18f);
+    float rot = (float)(s * (.35 + Math.Min(2.0, vitesse / (900 * E))));
+    Teinte.Etincelle(g, 0, 0, R, rot, Overlay.Travaille() ? 1f : .4f, Teinte.Orange);
+    // visage : disque crème + yeux qui regardent vers la cible
+    float rf = R * .46f;
+    using (var b = new SolidBrush(Teinte.Creme)) g.FillEllipse(b, -rf, -rf, 2 * rf, 2 * rf);
+    float lx = tx - px, ly = ty - py, n = (float)Math.Sqrt(lx * lx + ly * ly);
+    if (n < 4 * E) {   // arrivé : il regarde le point visé (en haut à gauche), ou balaie l'écran quand il observe
+      if (type == "voit" || type == "lit") { lx = (float)Math.Sin(s * 1.7); ly = (float)Math.Sin(s * 1.1) * .5f; n = 1; }
+      else { lx = -1; ly = -1.1f; n = 1.49f; }
+    }
+    float ex = lx / n * rf * .28f, ey = ly / n * rf * .28f;
+    bool cligne = t > tClign && t < tClign + 140;
+    bool surpris = type == "clic" && t - tVise < 900 || type == "zoom" && t - tVise < 1200;
+    float oeil = rf * (surpris ? .27f : .21f), ecart = rf * .42f;
+    using (var b = new SolidBrush(Color.FromArgb(34, 30, 28))) {
+      for (int c = -1; c <= 1; c += 2) {
+        float x0 = c * ecart + ex, y0 = -rf * .08f + ey;
+        if (cligne) using (var pen = new Pen(b.Color, 1.6f * E)) g.DrawLine(pen, x0 - oeil, y0, x0 + oeil, y0);
+        else {
+          g.FillEllipse(b, x0 - oeil * .8f, y0 - oeil, oeil * 1.6f, oeil * 2f);
+          using (var w = new SolidBrush(Color.White)) g.FillEllipse(w, x0 - oeil * .1f, y0 - oeil * .7f, oeil * .55f, oeil * .55f);
+        }
+      }
+    }
+    g.Restore(etat);
+    // « ! » de surprise au moment du clic
+    if (type == "clic" && t - tVise < 900) {
+      float a = 1f - (t - tVise) / 900f;
+      using (var f = Teinte.Police("Segoe UI Variable Display Semibold", 17f * E, FontStyle.Bold))
+      using (var b = new SolidBrush(Teinte.A((int)(255 * a), Teinte.OrangeClair))) g.DrawString("!", f, b, cx + R * .7f, cy - R * 1.9f - (1 - a) * 6 * E);
+    }
+    // bulle au-dessus de la tête
+    string txt = Dire(t);
+    bulleA += ((txt.Length > 0 ? 1f : 0f) - bulleA) * .15f;
+    if (txt.Length > 0 && bulleA > .02f) Bulle(g, txt, cx, cy - R - 12 * E, bulleA, t);
+    g.Dispose();
+    // pose l'image (alpha global = fondu)
+    IntPtr ecran = Natif.GetDC(IntPtr.Zero);
+    var pos = new Natif.POINT((int)(px - cxL), (int)(py - cyL)); var src = new Natif.POINT(0, 0);
+    var sz = new Natif.SIZE(W, H);
+    var bl = new Natif.BLEND(); bl.Op = 0; bl.Flags = 0; bl.Alpha = (byte)Math.Max(0, Math.Min(255, alpha * 255)); bl.Format = 1;
+    Natif.UpdateLayeredWindow(Handle, ecran, ref pos, ref sz, memDc, ref src, 0, ref bl, 2);
+    Natif.ReleaseDC(IntPtr.Zero, ecran);
+  }
+
+  void Bulle(Graphics g, string txt, float cx, float bas, float a, long t) {
+    if (txt.Length > 60) txt = txt.Substring(0, 59) + "…";
+    using (var f = Teinte.Police("Segoe UI Variable Text Semibold", 12.5f * E, FontStyle.Regular)) {
+      var sz = g.MeasureString(txt, f);
+      float w = sz.Width + 24 * E, h = sz.Height + 12 * E;
+      float x = Math.Max(4 * E, Math.Min(W - w - 4 * E, cx - w / 2)), y = bas - h - 8 * E + (1 - a) * 8 * E;
+      var r = new RectangleF(x, y, w, h);
+      int A = (int)(a * 255);
+      Teinte.Ombre(g, r, h / 2, 8 * E, (int)(90 * a));
+      using (var p = Teinte.Arrondi(r, h / 2)) {
+        using (var b = new LinearGradientBrush(r, Teinte.A(A * 245 / 255, Teinte.FondHaut), Teinte.A(A * 245 / 255, Teinte.FondBas), 90f)) g.FillPath(b, p);
+        using (var pen = new Pen(Teinte.A(A * 140 / 255, Teinte.Orange), 1.1f * E)) g.DrawPath(pen, p);
+      }
+      // petite queue de bulle vers le personnage
+      float qx = Math.Max(x + h / 2, Math.Min(x + w - h / 2, cx));
+      var queue = new PointF[] { new PointF(qx - 6 * E, y + h - 1), new PointF(qx + 6 * E, y + h - 1), new PointF(qx, y + h + 7 * E) };
+      using (var b = new SolidBrush(Teinte.A(A * 245 / 255, Teinte.FondBas))) g.FillPolygon(b, queue);
+      using (var b = new SolidBrush(Teinte.A(A, Teinte.Creme))) g.DrawString(txt, f, b, x + 12 * E, y + 6 * E);
+    }
+  }
+}
+
+// Halo orange sur les bords de l'écran + pastille en haut au centre (ancien visuel, plus utilisé)
 public class Cadre {
   readonly List<Couche> bords = new List<Couche>();
   Couche pastille;
