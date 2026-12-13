@@ -1,0 +1,8 @@
+{
+  "name": "claude-barre",
+  "owner": { "name": "claude-barre" },
+  "plugins": [
+    { "name": "econome", "source": "./plugins/econome", "description": "Économie de tokens : cartes du code, routeur de modèle et d'effort, compaction, /eco" },
+    { "name": "pilote", "source": "./plugins/pilote", "description": "Contrôle du PC Windows : capture d'écran, souris, clavier (arrêt d'urgence : souris coin haut-gauche)" }
+  ]
+}

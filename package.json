@@ -1,0 +1,50 @@
+{
+  "name": "claude-barre",
+  "version": "1.0.0",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "description": "Barre Claude : Claude Code au clavier et à la voix, avec les plugins econome et pilote",
+  "author": "claude-barre",
+  "build": {
+    "appId": "claude.barre",
+    "productName": "Barre Claude",
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "voix.py"
+    ],
+    "asarUnpack": [
+      "voix.py"
+    ],
+    "extraResources": [
+      {
+        "from": "plugins",
+        "to": "plugins",
+        "filter": [
+          "**/*",
+          "**/.claude-plugin/**",
+          ".claude-plugin/**"
+        ]
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "artifactName": "Barre-Claude-Setup-${version}.exe"
+    }
+  }
+}

@@ -1,0 +1,387 @@
+// Barre Claude : app invisible. Raccourci global → logo + barre en bas au centre de l'écran,
+// la demande part à Claude Code (mode headless, avec tes plugins), la réponse s'affiche et est lue à voix haute.
+const { app, BrowserWindow, globalShortcut, ipcMain, screen, Tray, Menu, nativeImage } = require('electron')
+const { spawn, execFile } = require('node:child_process')
+const path = require('node:path')
+const fs = require('node:fs')
+const os = require('node:os')
+const readline = require('node:readline')
+
+const DOSSIER = __dirname
+// données (config, journal, petits outils) : à côté du code en développement, dans le profil une fois installée
+const DONNEES = app.isPackaged ? app.getPath('userData') : __dirname
+fs.mkdirSync(DONNEES, { recursive: true })
+// fichiers que Python doit lire hors de l'archive asar
+const HORS_ASAR = DOSSIER.replace(/app\.asar$/, 'app.asar.unpacked')
+const CONFIG = lireConfig()
+const LARGEUR = 760
+let HAUTEUR = 150 // suit le contenu (message « taille » de la page)
+let zone = null
+const JOURNAL = path.join(DONNEES, 'barre.log')
+function noter(t) { try { fs.appendFileSync(JOURNAL, `${new Date().toISOString().slice(0, 19)} ${t}
+`) } catch { /* rien */ } }
+
+function lireConfig() {
+  const def = {
+    raccourci: 'Control+Space',
+    raccourciSecours: 'Control+Shift+Space',
+    voix: 'fr-FR-VivienneMultilingualNeural',
+    debitVoix: '+0%',
+    voixActive: true,
+    dossierTravail: os.homedir(),
+    nouvelleConversationApresMin: 30,
+  }
+  try { return { ...def, ...JSON.parse(fs.readFileSync(path.join(DONNEES, 'config.json'), 'utf8')) } }
+  catch { fs.writeFileSync(path.join(DONNEES, 'config.json'), JSON.stringify(def, null, 2)); return def }
+}
+
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0) }
+app.setAppUserModelId('claude.barre')
+
+let win, tray
+let visible = false
+let occupe = false     // une demande tourne
+let parle = false      // la voix parle (renvoyé par la page)
+
+// ───────── fenêtre ─────────
+function creerFenetre() {
+  win = new BrowserWindow({
+    width: LARGEUR, height: HAUTEUR, show: false, frame: false, transparent: true, resizable: false,
+    skipTaskbar: true, alwaysOnTop: true, hasShadow: false, focusable: true, fullscreenable: false,
+    backgroundColor: '#00000000',
+    webPreferences: { preload: path.join(DOSSIER, 'preload.js'), backgroundThrottling: false },
+  })
+  win.setAlwaysOnTop(true, 'screen-saver')
+  win.loadFile(path.join(DOSSIER, 'index.html'))
+  win.on('blur', () => { if (visible && !occupe && !parle) cacher() })
+}
+
+function placer() {
+  const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+  const z = d.workArea
+  zone = z
+  win.setBounds({ x: Math.round(z.x + (z.width - LARGEUR) / 2), y: Math.round(z.y + z.height - HAUTEUR), width: LARGEUR, height: HAUTEUR })
+}
+
+function montrer() {
+  placer()
+  visible = true
+  win.showInactive()
+  win.show()
+  win.focus()
+  app.focus({ steal: true })
+  win.webContents.send('ouvrir')
+}
+
+function cacher() {
+  if (!visible) return
+  visible = false
+  win.webContents.send('fermer')
+  setTimeout(() => { if (!visible) win.hide() }, 320)
+}
+
+function basculer() { visible ? cacher() : montrer() }
+
+// ───────── Claude Code (headless, flux JSON) ─────────
+function cheminClaude() {
+  const ext = path.join(os.homedir(), '.vscode', 'extensions')
+  try {
+    const v = fs.readdirSync(ext).filter(n => /^anthropic\.claude-code-[\d.]+-win32-x64$/.test(n))
+      .sort((a, b) => cmpVersion(a.match(/[\d.]+(?=-win32)/)[0], b.match(/[\d.]+(?=-win32)/)[0]))
+    for (const n of v.reverse()) {
+      const exe = path.join(ext, n, 'resources', 'native-binary', 'claude.exe')
+      if (fs.existsSync(exe)) return exe
+    }
+  } catch { /* pas d'extension */ }
+  return 'claude'
+}
+function cmpVersion(a, b) {
+  const x = a.split('.').map(Number), y = b.split('.').map(Number)
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0)
+  return 0
+}
+
+const CONSIGNE_VOIX = `Tu es interrogé depuis la « barre Claude » : une barre flottante ouverte par raccourci clavier, hors de VS Code. TOUT le texte que tu écris est lu à voix haute à l'utilisateur, au fur et à mesure : écris comme tu parlerais à un ami à côté de toi.
+- Français oral, naturel et simple, en le tutoyant. Phrases courtes. Aucun jargon technique : jamais de nom d'outil, de commande, de chemin de fichier, de code, d'API ou d'identifiant (dis « le Bloc-notes », « ton fichier de réglages », « internet »).
+- Pas de markdown, pas de liste, pas de titre, pas d'emoji.
+- Question simple : réponds directement en 1 à 3 phrases.
+- Tâche avec des actions (piloter le PC, chercher, régler, modifier) : fais-la vraiment avec tes outils, et RACONTE-la : avant chaque étape, une phrase courte qui dit ce que tu fais et pourquoi, comme « Je regarde d'abord ton écran pour trouver la bonne fenêtre. », « Ok, j'ouvre le Bloc-notes. », « Ça n'a pas marché, j'essaie autrement. ». Pas plus d'une phrase par étape.
+- Termine par une phrase claire sur le résultat (« Voilà, c'est écrit dans le Bloc-notes. ») et, s'il y a un souci ou une décision à prendre, dis-le simplement.`
+
+let proc = null
+let session = { id: null, derniere: 0 }
+
+function demander(texte) {
+  if (proc) arreter()
+  const maintenant = Date.now()
+  if (maintenant - session.derniere > CONFIG.nouvelleConversationApresMin * 60000) session.id = null
+  session.derniere = maintenant
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    '--permission-mode', 'bypassPermissions', '--append-system-prompt', CONSIGNE_VOIX]
+  if (session.id) args.push('--resume', session.id)
+  occupe = true
+  envoyer({ k: 'debut' })
+  let p
+  try {
+    p = spawn(cheminClaude(), args, { cwd: CONFIG.dossierTravail, windowsHide: true, env: { ...process.env, CLAUDE_BARRE: '1' } })
+  } catch (err) { occupe = false; envoyer({ k: 'erreur', t: String(err) }); return }
+  proc = p
+  p.stdin.end(texte)
+  const rl = readline.createInterface({ input: p.stdout })
+  let erreurs = ''
+  p.stderr.on('data', d => { erreurs = (erreurs + d).slice(-2000) })
+  rl.on('line', ligne => {
+    let j
+    try { j = JSON.parse(ligne) } catch { return }
+    if (proc !== p) return
+    traiter(j)
+  })
+  p.on('close', code => {
+    if (proc !== p) return
+    proc = null
+    occupe = false
+    noter(`claude fini code=${code} session=${session.id}`)
+    if (code && code !== 0 && !finRecue) envoyer({ k: 'erreur', t: erreurs.trim().split('\n').pop() || `Claude s'est arrêté (code ${code})` })
+    envoyer({ k: 'fin' })
+    finRecue = false
+  })
+}
+
+let finRecue = false
+function traiter(j) {
+  if (j.session_id) session.id = j.session_id
+  const sous = !!j.parent_tool_use_id
+  if (j.type === 'stream_event') {
+    const ev = j.event
+    if (ev.type === 'content_block_delta') {
+      if (ev.delta.type === 'text_delta') envoyer({ k: sous ? 'pensee' : 'texte', t: ev.delta.text })
+      else if (ev.delta.type === 'thinking_delta') envoyer({ k: 'pensee', t: ev.delta.thinking })
+    } else if (ev.type === 'content_block_start' && !sous) {
+      if (ev.content_block.type === 'text') envoyer({ k: 'bloc' })
+    }
+    return
+  }
+  if (j.type === 'assistant') {
+    for (const b of j.message.content || []) {
+      if (b.type === 'tool_use') envoyer({ k: 'outil', t: (sous ? '↳ ' : '') + libelle(b.name, b.input || {}), dire: phraseOrale(b.name, b.input || {}) })
+      // un sous-agent n'envoie pas toujours de flux partiel : son texte complet va au raisonnement
+      if (sous && b.type === 'text' && b.text) envoyer({ k: 'pensee', t: '\n' + b.text + '\n' })
+    }
+    return
+  }
+  if (j.type === 'system' && j.subtype === 'ui_status' && j.text) { envoyer({ k: 'statut', t: j.text }); return }
+  if (j.type === 'result' || j.total_cost_usd !== undefined) {
+    finRecue = true
+    if (j.is_error) envoyer({ k: 'erreur', t: typeof j.result === 'string' ? j.result : 'erreur' })
+  }
+}
+
+function libelle(nom, i) {
+  const s = k => (typeof i[k] === 'string' ? i[k] : '')
+  const base = p => p.split(/[\\/]/).pop()
+  if (nom.startsWith('mcp__pilote__')) {
+    if (s('note')) return '🖱 ' + s('note')
+    const o = nom.slice(13)
+    return '🖱 ' + ({ souris: 'clique', clavier: 'tape au clavier', ecran: 'regarde l’écran', elements: 'lit les boutons', enchainer: 'enchaîne des actions' }[o] || o)
+  }
+  switch (nom) {
+    case 'Bash': case 'PowerShell': return '⌘ ' + (s('description') || s('command').slice(0, 70))
+    case 'Read': return '📄 lit ' + base(s('file_path'))
+    case 'Edit': case 'Write': return '✏️ modifie ' + base(s('file_path'))
+    case 'Grep': return '🔎 cherche « ' + s('pattern') + ' »'
+    case 'Glob': return '🔎 cherche des fichiers'
+    case 'Agent': case 'Task': return '🤖 agent : ' + s('description')
+    case 'WebSearch': return '🌐 cherche : ' + s('query')
+    case 'WebFetch': return '🌐 lit une page web'
+    case 'Skill': return '🧩 compétence ' + s('skill')
+    case 'ToolSearch': return '🧰 charge des outils'
+  }
+  return '⚙ ' + (s('description') || nom.replace(/^mcp__[^_]+__/, ''))
+}
+
+// ce que la voix dit d'une action quand Claude ne l'a pas commentée lui-même (agent pilote surtout)
+function phraseOrale(nom, i) {
+  const s = k => (typeof i[k] === 'string' ? i[k] : '')
+  if (nom.startsWith('mcp__pilote__')) {
+    const o = nom.slice(13)
+    if (o === 'ecran') return 'Je regarde ton écran.'
+    if (o === 'elements') return 'Je repère les boutons de la fenêtre.'
+    if (o === 'clavier') return s('texte') ? 'J’écris au clavier.' : 'J’utilise un raccourci clavier.'
+    if (o === 'souris') return s('cible') ? `Je clique sur « ${s('cible').slice(0, 40)} ».` : 'Je clique.'
+    if (o === 'enchainer') return 'J’enchaîne quelques actions.'
+  }
+  switch (nom) {
+    case 'Read': return 'Je lis un fichier.'
+    case 'Edit': case 'Write': return 'Je modifie un fichier.'
+    case 'Grep': case 'Glob': return 'Je cherche dans tes fichiers.'
+    case 'Bash': case 'PowerShell': return 'Je lance une petite commande.'
+    case 'WebSearch': return 'Je cherche sur internet.'
+    case 'WebFetch': return 'Je lis une page internet.'
+    case 'Agent': case 'Task': return s('subagent_type').startsWith('pilote') ? 'Je prends la main sur ton PC.' : 'Je confie une partie du travail à un assistant.'
+  }
+  return ''
+}
+
+function arreter() {
+  const p = proc
+  proc = null
+  occupe = false
+  if (p && p.pid) execFile('taskkill', ['/pid', String(p.pid), '/T', '/F'], () => {})
+}
+
+function envoyer(m) { if (win && !win.isDestroyed()) win.webContents.send('claude', m) }
+
+// ───────── voix (edge-tts, serveur python persistant) ─────────
+let tts = null, ttsN = 0
+const ttsAttente = new Map()
+function serveurVoix() {
+  if (tts) return tts
+  tts = spawn(PYTHON, [path.join(HORS_ASAR, 'voix.py')], { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } })
+  readline.createInterface({ input: tts.stdout }).on('line', l => {
+    try {
+      const r = JSON.parse(l)
+      const w = ttsAttente.get(r.id); if (!w) return
+      ttsAttente.delete(r.id)
+      noter(`voix #${r.id} ${r.fichier ? 'ok' : 'ERREUR ' + r.erreur}`)
+      if (r.fichier) {
+        const b = fs.readFileSync(r.fichier); fs.unlink(r.fichier, () => {})
+        w.ok(b.toString('base64'))
+      } else w.ok(null)
+    } catch { /* ligne illisible */ }
+  })
+  tts.on('close', () => { tts = null; for (const w of ttsAttente.values()) w.ok(null); ttsAttente.clear() })
+  return tts
+}
+const VOIX = [
+  { id: 'fr-FR-VivienneMultilingualNeural', nom: 'Vivienne', desc: 'Femme · naturelle, chaleureuse' },
+  { id: 'fr-FR-RemyMultilingualNeural', nom: 'Rémy', desc: 'Homme · naturel, posé' },
+  { id: 'fr-FR-DeniseNeural', nom: 'Denise', desc: 'Femme · claire, classique' },
+  { id: 'fr-FR-HenriNeural', nom: 'Henri', desc: 'Homme · grave, classique' },
+  { id: 'fr-FR-EloiseNeural', nom: 'Éloïse', desc: 'Femme · jeune, enjouée' },
+  { id: 'fr-FR-YvesNeural', nom: 'Yves', desc: 'Homme · amical' },
+  { id: 'fr-FR-YvetteNeural', nom: 'Yvette', desc: 'Femme · amicale' },
+  { id: 'fr-CA-SylvieNeural', nom: 'Sylvie', desc: 'Femme · québécoise' },
+  { id: 'fr-CA-AntoineNeural', nom: 'Antoine', desc: 'Homme · québécois' },
+]
+// voix choisie retirée de la liste (ex. voix américaines qui avalaient les voyelles en français) → Vivienne
+if (!VOIX.some(v => v.id === CONFIG.voix)) { CONFIG.voix = VOIX[0].id; sauverConfig() }
+function sauverConfig() { try { fs.writeFileSync(path.join(DONNEES, 'config.json'), JSON.stringify(CONFIG, null, 2)) } catch { /* rien */ } }
+
+function parler(texte, voix = CONFIG.voix) {
+  return new Promise(ok => {
+    const id = ++ttsN
+    ttsAttente.set(id, { ok }); noter('dire : ' + texte.slice(0, 140))
+    serveurVoix().stdin.write(JSON.stringify({ id, texte, voix, debit: CONFIG.debitVoix }) + '\n')
+    setTimeout(() => { if (ttsAttente.has(id)) { ttsAttente.delete(id); ok(null) } }, 20000)
+  })
+}
+
+// ───────── dictée : Win+H (saisie vocale Windows) ─────────
+function dictee() {
+  const exe = path.join(DONNEES, 'outils', 'winh.exe')
+  const lancer = () => execFile(exe, [], () => {})
+  if (fs.existsSync(exe)) return lancer()
+  fs.mkdirSync(path.dirname(exe), { recursive: true })
+  const cs = path.join(DONNEES, 'outils', 'winh.cs')
+  fs.writeFileSync(cs, `using System;using System.Runtime.InteropServices;using System.Threading;
+static class P{[DllImport("user32.dll")]static extern void keybd_event(byte v,byte s,uint f,UIntPtr e);
+static void Main(){Thread.Sleep(60);keybd_event(0x5B,0,0,UIntPtr.Zero);keybd_event(0x48,0,0,UIntPtr.Zero);keybd_event(0x48,0,2,UIntPtr.Zero);keybd_event(0x5B,0,2,UIntPtr.Zero);}}`)
+  execFile('C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe', ['-nologo', '-target:winexe', `-out:${exe}`, cs], err => { if (!err) lancer() })
+}
+
+// ───────── démarrage automatique avec Windows ─────────
+function demarrageAuto() {
+  if (!app.isPackaged) {
+    // en développement : raccourci « electron.exe <dossier> » dans le dossier Démarrage
+    const lnk = path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'Barre Claude.lnk')
+    if (fs.existsSync(lnk)) return
+    const ps = `$s=(New-Object -ComObject WScript.Shell).CreateShortcut('${lnk.replace(/'/g, "''")}');$s.TargetPath='${process.execPath.replace(/'/g, "''")}';$s.Arguments='"${DOSSIER.replace(/'/g, "''")}"';$s.WorkingDirectory='${DOSSIER.replace(/'/g, "''")}';$s.WindowStyle=7;$s.Save()`
+    execFile('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true }, () => {})
+  } else app.setLoginItemSettings({ openAtLogin: true })
+}
+
+// ───────── IPC ─────────
+ipcMain.on('taille', (_, h) => {
+  HAUTEUR = Math.max(120, Math.min(950, h))
+  if (!win || !zone) return
+  const b = win.getBounds()
+  if (b.height !== HAUTEUR) win.setBounds({ x: b.x, y: Math.round(zone.y + zone.height - HAUTEUR), width: LARGEUR, height: HAUTEUR })
+})
+ipcMain.on('demander', (_, t) => demander(t))
+ipcMain.on('arreter', () => { arreter(); envoyer({ k: 'fin', arrete: true }) })
+ipcMain.on('nouvelle', () => { arreter(); session.id = null })
+ipcMain.on('cacher', () => cacher())
+ipcMain.on('parle', (_, v) => { parle = v; noter(`parole ${v}`); if (!v && visible && !occupe && win && !win.isFocused()) setTimeout(() => { if (!parle && !occupe && !win.isFocused()) cacher() }, 6000) })
+ipcMain.on('log', (_, t) => noter('page ' + t))
+ipcMain.on('dictee', () => dictee())
+ipcMain.on('icone', (_, url) => { if (tray) tray.setImage(nativeImage.createFromDataURL(url)) })
+ipcMain.handle('voix', (_, t) => parler(t))
+ipcMain.handle('config', () => ({ raccourci: raccourciActif, voixActive: CONFIG.voixActive, voix: CONFIG.voix, liste: VOIX }))
+ipcMain.handle('voix-essai', (_, id) => {
+  const v = VOIX.find(x => x.id === id)
+  return parler(`Salut, moi c'est ${v ? v.nom : 'Claude'}. Dis-moi ce que je peux faire pour toi.`, id)
+})
+ipcMain.on('voix-choisir', (_, id) => { CONFIG.voix = id; sauverConfig() })
+ipcMain.on('voix-active', (_, v) => { CONFIG.voixActive = v; sauverConfig() })
+
+let raccourciActif = ''
+app.whenReady().then(() => {
+  creerFenetre()
+  for (const r of [CONFIG.raccourci, CONFIG.raccourciSecours]) {
+    try { if (globalShortcut.register(r, basculer)) { raccourciActif = r; break } } catch { /* raccourci invalide */ }
+  }
+  tray = new Tray(nativeImage.createEmpty())
+  tray.setToolTip(`Barre Claude · ${raccourciActif.replace('Control', 'Ctrl').replace('Space', 'Espace')}`)
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: `Ouvrir (${raccourciActif.replace('Control', 'Ctrl').replace('Space', 'Espace')})`, click: montrer },
+    { label: 'Choisir la voix…', click: () => { montrer(); setTimeout(() => win.webContents.send('panneau-voix'), 350) } },
+    { label: 'Nouvelle conversation', click: () => { arreter(); session.id = null } },
+    { type: 'separator' },
+    { label: 'Quitter', click: () => app.quit() },
+  ]))
+  tray.on('click', montrer)
+  installation().catch(err => noter('installation : ' + err)).finally(() => serveurVoix())
+  demarrageAuto()
+  if (process.argv.includes('--ouvrir')) win.webContents.once('did-finish-load', () => setTimeout(montrer, 300))
+})
+// ───────── premier lancement (version installée) : voix + plugins econome et pilote ─────────
+let PYTHON = 'python'
+function lancer(cmd, args, ms = 300000) {
+  return new Promise(ok => execFile(cmd, args, { windowsHide: true, timeout: ms, maxBuffer: 1 << 24 }, (err, out, errs) => ok({ ok: !err, out: String(out || ''), err: String(errs || err || '') })))
+}
+async function installation() {
+  // 1) Python + edge-tts pour la voix
+  for (const py of ['python', 'py']) {
+    const r = await lancer(py, ['-c', 'import sys; print(sys.version)'], 20000)
+    if (r.ok && /^3\./.test(r.out.trim())) { PYTHON = py; break }
+  }
+  if (!(await lancer(PYTHON, ['-c', 'import edge_tts'], 20000)).ok) {
+    noter('installation : edge-tts')
+    const r = await lancer(PYTHON, ['-m', 'pip', 'install', '--user', '--quiet', 'edge-tts'])
+    noter(r.ok ? 'edge-tts installé' : 'edge-tts : échec ' + r.err.slice(0, 300))
+    if (tts) { tts.kill(); tts = null }
+  }
+  // 2) plugins econome + pilote (livrés avec l'app), seulement s'ils ne sont pas déjà là
+  if (!app.isPackaged || CONFIG.pluginsInstalles) return
+  const claude = cheminClaude()
+  const liste = await lancer(claude, ['plugin', 'list', '--json'], 60000)
+  if (!liste.ok) { noter('plugins : Claude Code introuvable (' + liste.err.slice(0, 200) + ')'); return }
+  let deja = []
+  try { deja = JSON.parse(liste.out).map(p => String(p.id).split('@')[0]) } catch { /* rien */ }
+  const manquants = ['econome', 'pilote'].filter(n => !deja.includes(n))
+  if (manquants.length) {
+    const cible = path.join(DONNEES, 'plugins')
+    fs.cpSync(path.join(process.resourcesPath, 'plugins'), cible, { recursive: true, force: true })
+    const m = await lancer(claude, ['plugin', 'marketplace', 'add', cible], 120000)
+    noter('marketplace : ' + (m.ok ? 'ok' : m.err.slice(0, 300)))
+    for (const n of manquants) {
+      const r = await lancer(claude, ['plugin', 'install', `${n}@claude-barre`], 180000)
+      noter(`plugin ${n} : ` + (r.ok ? 'installé' : r.err.slice(0, 300)))
+    }
+  }
+  CONFIG.pluginsInstalles = true; sauverConfig()
+}
+
+app.on('second-instance', () => montrer())
+app.on('will-quit', () => { globalShortcut.unregisterAll(); arreter(); if (tts) tts.kill() })
+app.on('window-all-closed', e => e.preventDefault())
