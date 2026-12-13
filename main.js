@@ -302,40 +302,71 @@ function serveurVoix() {
   if (tts) return tts
   tts = spawn(PYTHON, [path.join(HORS_ASAR, 'voix.py')], { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } })
   readline.createInterface({ input: tts.stdout }).on('line', l => {
-    try {
-      const r = JSON.parse(l)
-      const w = ttsAttente.get(r.id); if (!w) return
-      ttsAttente.delete(r.id)
-      noter(`voix #${r.id} ${r.fichier ? 'ok' : 'ERREUR ' + r.erreur}`)
-      if (r.fichier) {
-        const b = fs.readFileSync(r.fichier); fs.unlink(r.fichier, () => {})
-        w.ok(b.toString('base64'))
-      } else w.ok(null)
-    } catch { /* ligne illisible */ }
+    try { repondreVoix(JSON.parse(l)) } catch { /* ligne illisible */ }
   })
   tts.on('close', () => { tts = null; for (const w of ttsAttente.values()) w.ok(null); ttsAttente.clear() })
   return tts
 }
-const VOIX = [
+function repondreVoix(r) {
+  const w = ttsAttente.get(r.id); if (!w) return
+  ttsAttente.delete(r.id)
+  noter(`voix #${r.id} ${r.fichier ? 'ok' : 'ERREUR ' + r.erreur}`)
+  if (r.fichier) {
+    const b = fs.readFileSync(r.fichier); fs.unlink(r.fichier, () => {})
+    w.ok(b.toString('base64'))
+  } else w.ok(null)
+}
+const VOIX_EDGE = [
   { id: 'fr-FR-VivienneMultilingualNeural', nom: 'Vivienne', desc: 'Femme · naturelle, chaleureuse' },
   { id: 'fr-FR-RemyMultilingualNeural', nom: 'Rémy', desc: 'Homme · naturel, posé' },
   { id: 'fr-FR-DeniseNeural', nom: 'Denise', desc: 'Femme · claire, classique' },
   { id: 'fr-FR-HenriNeural', nom: 'Henri', desc: 'Homme · grave, classique' },
-  { id: 'fr-FR-EloiseNeural', nom: 'Éloïse', desc: 'Femme · jeune, enjouée' },
-  { id: 'fr-FR-YvesNeural', nom: 'Yves', desc: 'Homme · amical' },
-  { id: 'fr-FR-YvetteNeural', nom: 'Yvette', desc: 'Femme · amicale' },
-  { id: 'fr-CA-SylvieNeural', nom: 'Sylvie', desc: 'Femme · québécoise' },
-  { id: 'fr-CA-AntoineNeural', nom: 'Antoine', desc: 'Homme · québécois' },
 ]
-// voix choisie retirée de la liste (ex. voix américaines qui avalaient les voyelles en français) → Vivienne
+// voix naturelles locales (Qwen3-TTS sur la carte graphique) si l'environnement est installé
+const QWEN_DIR = path.join(os.homedir(), 'claude-barre-voix')
+const QWEN_PY = path.join(QWEN_DIR, 'venv', 'Scripts', 'python.exe')
+const QWEN_VOIX = path.join(QWEN_DIR, 'voix')
+const QWEN = fs.existsSync(QWEN_PY) && fs.existsSync(QWEN_VOIX)
+const VOIX_QWEN = [
+  { id: 'qwen:malik', nom: 'Malik', desc: 'Homme · dynamique, décontracté', repli: 'fr-FR-RemyMultilingualNeural' },
+  { id: 'qwen:hugo', nom: 'Hugo', desc: 'Homme · chaleureux, détendu', repli: 'fr-FR-RemyMultilingualNeural' },
+  { id: 'qwen:antoine', nom: 'Antoine', desc: 'Homme · grave, posé', repli: 'fr-FR-HenriNeural' },
+  { id: 'qwen:lea', nom: 'Léa', desc: 'Femme · douce, souriante', repli: 'fr-FR-VivienneMultilingualNeural' },
+  { id: 'qwen:camille', nom: 'Camille', desc: 'Femme · claire, assurée', repli: 'fr-FR-VivienneMultilingualNeural' },
+  { id: 'qwen:jade', nom: 'Jade', desc: 'Femme · pétillante', repli: 'fr-FR-DeniseNeural' },
+].filter(v => fs.existsSync(path.join(QWEN_VOIX, v.id.slice(5) + '.wav')))
+const VOIX = QWEN ? [...VOIX_QWEN, ...VOIX_EDGE] : VOIX_EDGE
+if (!CONFIG.voixQwenDefaut && VOIX_QWEN.length && QWEN) { CONFIG.voixQwenDefaut = true; CONFIG.voix = VOIX[0].id; sauverConfig() }
 if (!VOIX.some(v => v.id === CONFIG.voix)) { CONFIG.voix = VOIX[0].id; sauverConfig() }
+
+let qwen = null, qwenPret = false
+function serveurQwen() {
+  if (qwen || !QWEN) return qwen
+  qwenPret = false
+  qwen = spawn(QWEN_PY, [path.join(HORS_ASAR, 'voix_qwen.py'), QWEN_VOIX], { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', HF_HUB_OFFLINE: '1' } })
+  qwen.stderr.on('data', () => {})
+  readline.createInterface({ input: qwen.stdout }).on('line', l => {
+    try {
+      const r = JSON.parse(l)
+      if (r.pret) { qwenPret = true; noter('voix Qwen prête'); return }
+      repondreVoix(r)
+    } catch { /* ligne illisible */ }
+  })
+  qwen.on('close', c => { noter('voix Qwen arrêtée ' + c); qwen = null; qwenPret = false })
+  return qwen
+}
 function sauverConfig() { try { fs.writeFileSync(path.join(DONNEES, 'config.json'), JSON.stringify(CONFIG, null, 2)) } catch { /* rien */ } }
 
 function parler(texte, voix = CONFIG.voix) {
   return new Promise(ok => {
     const id = ++ttsN
     ttsAttente.set(id, { ok }); noter('dire : ' + texte.slice(0, 140))
-    serveurVoix().stdin.write(JSON.stringify({ id, texte, voix, debit: CONFIG.debitVoix }) + '\n')
+    const q = voix.startsWith('qwen:') && serveurQwen()
+    if (q && qwenPret) q.stdin.write(JSON.stringify({ id, texte, voix: voix.slice(5) }) + '\n')
+    else {  // modèle encore en chargement (ou absent) : voix edge proche en attendant
+      const v = VOIX.find(x => x.id === voix)
+      serveurVoix().stdin.write(JSON.stringify({ id, texte, voix: v && v.repli ? v.repli : voix, debit: CONFIG.debitVoix }) + '\n')
+    }
     setTimeout(() => { if (ttsAttente.has(id)) { ttsAttente.delete(id); ok(null) } }, 20000)
   })
 }
@@ -419,7 +450,7 @@ app.whenReady().then(() => {
     { label: 'Quitter', click: () => app.quit() },
   ]))
   tray.on('click', montrer)
-  installation().catch(err => noter('installation : ' + err)).finally(() => serveurVoix())
+  installation().catch(err => noter('installation : ' + err)).finally(() => { serveurVoix(); serveurQwen() })
   demarrageAuto()
   nettoyerCaptures()
   if (process.argv.includes('--ouvrir')) win.webContents.once('did-finish-load', () => setTimeout(montrer, 300))

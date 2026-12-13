@@ -253,6 +253,7 @@
 const $ = s => document.querySelector(s)
 const B = window.barre
 const corps = document.body
+let fichiers = [], profondeur = 0  // fichiers glissés dans la barre
 const defile = $('#defile'), fil = $('#fil'), capEl = $('#captures')
 const saisie = $('#saisie'), envoyerBtn = $('#envoyer'), texteEl = $('#texte'), journal = $('#journal')
 
@@ -543,13 +544,12 @@ let minuteurParole = 0
 function majEnvoyer() { envoyerBtn.disabled = !(occupe || VOIX.enCours() || saisie.value.trim() || fichiers.length) }
 
 // ───────── fichiers glissés dans la barre ─────────
-let fichiers = [], profondeur = 0
 function viderPieces() { fichiers = []; $('#pieces').innerHTML = ''; majEnvoyer() }
 function ajouterFichier(chemin) {
   if (!chemin || fichiers.includes(chemin)) return
   fichiers.push(chemin)
   const el = document.createElement('div'); el.className = 'piece'; el.title = chemin
-  const nom = document.createElement('span'); nom.textContent = chemin.split(/[\/]/).pop()
+  const nom = document.createElement('span'); nom.textContent = chemin.split(/[\\/]/).pop()
   const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'Retirer')
   x.onclick = () => { fichiers = fichiers.filter(f => f !== chemin); el.remove(); majEnvoyer(); saisie.focus() }
   el.append(nom, x); $('#pieces').append(el); majEnvoyer()
@@ -631,11 +631,7 @@ $('#barre').addEventListener('submit', e => {
   montrerReponse()
   ligneJournal('statut', '— ' + t)
   saisie.value = ''
-  B.demander(fichiers.length ? 'Fichiers joints (chemins) :
-' + fichiers.map(f => '- ' + f).join('
-') + '
-
-' + t : t)
+  B.demander(fichiers.length ? 'Fichiers joints (chemins) :\n' + fichiers.map(f => '- ' + f).join('\n') + '\n\n' + t : t)
   viderPieces()
 })
 saisie.addEventListener('input', () => { majEnvoyer(); rappel = -1; if (histoOuvert()) listeHisto() })
