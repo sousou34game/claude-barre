@@ -1,4 +1,4 @@
-// Barre Claude : app invisible. Raccourci global → logo + barre en bas au centre de l'écran,
+// Hey Claude : app invisible. Raccourci global → logo + barre en bas au centre de l'écran,
 // la demande part à Claude Code (mode headless, avec tes plugins), la réponse s'affiche et est lue à voix haute.
 const { app, BrowserWindow, globalShortcut, ipcMain, screen, Tray, Menu, nativeImage, shell } = require('electron')
 const { spawn, execFile } = require('node:child_process')
@@ -8,6 +8,8 @@ const os = require('node:os')
 const readline = require('node:readline')
 
 const DOSSIER = __dirname
+// même dossier de données qu'avant le changement de nom (« Barre Claude » → « Hey Claude »)
+app.setPath('userData', path.join(app.getPath('appData'), 'claude-barre'))
 // données (config, journal, petits outils) : à côté du code en développement, dans le profil une fois installée
 const DONNEES = app.isPackaged ? app.getPath('userData') : __dirname
 fs.mkdirSync(DONNEES, { recursive: true })
@@ -115,7 +117,7 @@ function cmpVersion(a, b) {
   return 0
 }
 
-const CONSIGNE_VOIX = `Tu es interrogé depuis la « barre Claude » : une barre flottante ouverte par raccourci clavier, hors de VS Code. TOUT le texte que tu écris est lu à voix haute à l'utilisateur, au fur et à mesure : écris comme tu parlerais à un ami à côté de toi.
+const CONSIGNE_VOIX = `Tu es interrogé depuis « Hey Claude » : une barre flottante ouverte par raccourci clavier, hors de VS Code. TOUT le texte que tu écris est lu à voix haute à l'utilisateur, au fur et à mesure : écris comme tu parlerais à un ami à côté de toi.
 - Français oral, naturel et simple, en le tutoyant. Phrases courtes. Aucun jargon technique : jamais de nom d'outil, de commande, de chemin de fichier, de code, d'API ou d'identifiant (dis « le Bloc-notes », « ton fichier de réglages », « internet »).
 - Pas de markdown, pas de liste, pas de titre, pas d'emoji.
 - Question simple : réponds directement en 1 à 3 phrases.
@@ -326,33 +328,50 @@ const VOIX_EDGE = [
 const QWEN_DIR = path.join(os.homedir(), 'claude-barre-voix')
 const QWEN_PY = path.join(QWEN_DIR, 'venv', 'Scripts', 'python.exe')
 const QWEN_VOIX = path.join(QWEN_DIR, 'voix')
-const QWEN = fs.existsSync(QWEN_PY) && fs.existsSync(QWEN_VOIX)
-const VOIX_QWEN = [
+const qwenInstalle = () => fs.existsSync(QWEN_PY) && fs.existsSync(QWEN_VOIX)
+const VOIX_QWEN_TOUTES = [
   { id: 'qwen:malik', nom: 'Malik', desc: 'Homme · dynamique, décontracté', repli: 'fr-FR-RemyMultilingualNeural' },
   { id: 'qwen:hugo', nom: 'Hugo', desc: 'Homme · chaleureux, détendu', repli: 'fr-FR-RemyMultilingualNeural' },
   { id: 'qwen:antoine', nom: 'Antoine', desc: 'Homme · grave, posé', repli: 'fr-FR-HenriNeural' },
   { id: 'qwen:lea', nom: 'Léa', desc: 'Femme · douce, souriante', repli: 'fr-FR-VivienneMultilingualNeural' },
   { id: 'qwen:camille', nom: 'Camille', desc: 'Femme · claire, assurée', repli: 'fr-FR-VivienneMultilingualNeural' },
   { id: 'qwen:jade', nom: 'Jade', desc: 'Femme · pétillante', repli: 'fr-FR-DeniseNeural' },
-].filter(v => fs.existsSync(path.join(QWEN_VOIX, v.id.slice(5) + '.wav')))
-const VOIX = QWEN ? [...VOIX_QWEN, ...VOIX_EDGE] : VOIX_EDGE
-if (!CONFIG.voixQwenDefaut && VOIX_QWEN.length && QWEN) { CONFIG.voixQwenDefaut = true; CONFIG.voix = VOIX[0].id; sauverConfig() }
-if (!VOIX.some(v => v.id === CONFIG.voix)) { CONFIG.voix = VOIX[0].id; sauverConfig() }
+]
+const VOIX = []
+// liste des voix : naturelles (si installées et activées) puis edge ; Malik par défaut dès que les voix naturelles arrivent
+function majVoix() {
+  const q = qwenInstalle() && CONFIG.voixNaturelle !== false
+    ? VOIX_QWEN_TOUTES.filter(v => fs.existsSync(path.join(QWEN_VOIX, v.id.slice(5) + '.wav'))) : []
+  VOIX.splice(0, VOIX.length, ...q, ...VOIX_EDGE)
+  if (q.length && !CONFIG.voixQwenDefaut) { CONFIG.voixQwenDefaut = true; CONFIG.voix = q[0].id; sauverConfig() }
+  if (!VOIX.some(v => v.id === CONFIG.voix) && !(CONFIG.voix || '').startsWith('qwen:')) { CONFIG.voix = VOIX[0].id; sauverConfig() }
+}
+majVoix()
 
 let qwen = null, qwenPret = false
+const QWEN_ANNULE = path.join(os.tmpdir(), 'claude-barre-voix', `annule-${process.pid}.txt`)
+// voix coupée : le serveur saute les phrases déjà demandées (id < prochain id)
+function annulerVoix() { try { fs.mkdirSync(path.dirname(QWEN_ANNULE), { recursive: true }); fs.writeFileSync(QWEN_ANNULE, String(ttsN + 1)) } catch { /* rien */ } }
 function serveurQwen() {
-  if (qwen || !QWEN) return qwen
+  if (qwen || !qwenInstalle() || CONFIG.voixNaturelle === false) return qwen
   qwenPret = false
-  qwen = spawn(QWEN_PY, [path.join(HORS_ASAR, 'voix_qwen.py'), QWEN_VOIX], { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', HF_HUB_OFFLINE: '1' } })
-  qwen.stderr.on('data', () => {})
+  qwen = spawn(QWEN_PY, [path.join(HORS_ASAR, 'voix_qwen.py'), QWEN_VOIX, QWEN_ANNULE], { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } })
+  let erreurs = ''
+  qwen.stderr.on('data', d => { erreurs = (erreurs + d).slice(-600) })
   readline.createInterface({ input: qwen.stdout }).on('line', l => {
     try {
       const r = JSON.parse(l)
       if (r.pret) { qwenPret = true; noter('voix Qwen prête'); return }
-      repondreVoix(r)
+      if (r.morceau) {
+        const b = fs.readFileSync(r.morceau); fs.unlink(r.morceau, () => {})
+        if (win && !win.isDestroyed()) win.webContents.send('voix-morceau', { id: r.id, b64: b.toString('base64') })
+      } else if (win && !win.isDestroyed()) {
+        if (r.erreur) noter(`voix #${r.id} ERREUR ${r.erreur}`)
+        win.webContents.send('voix-morceau', { id: r.id, fin: true })
+      }
     } catch { /* ligne illisible */ }
   })
-  qwen.on('close', c => { noter('voix Qwen arrêtée ' + c); qwen = null; qwenPret = false })
+  qwen.on('close', c => { noter('voix Qwen arrêtée ' + c + (c ? ' : ' + erreurs.replace(/\s+/g, ' ').slice(-300) : '')); qwen = null; qwenPret = false })
   return qwen
 }
 function sauverConfig() { try { fs.writeFileSync(path.join(DONNEES, 'config.json'), JSON.stringify(CONFIG, null, 2)) } catch { /* rien */ } }
@@ -362,9 +381,12 @@ function parler(texte, voix = CONFIG.voix) {
     const id = ++ttsN
     ttsAttente.set(id, { ok }); noter('dire : ' + texte.slice(0, 140))
     const q = voix.startsWith('qwen:') && serveurQwen()
-    if (q && qwenPret) q.stdin.write(JSON.stringify({ id, texte, voix: voix.slice(5) }) + '\n')
-    else {  // modèle encore en chargement (ou absent) : voix edge proche en attendant
-      const v = VOIX.find(x => x.id === voix)
+    if (q && qwenPret) {  // flux : la page reçoit les morceaux par « voix-morceau »
+      ttsAttente.delete(id)
+      q.stdin.write(JSON.stringify({ id, texte, voix: voix.slice(5) }) + '\n')
+      return ok({ flux: id })
+    } else {  // modèle encore en chargement (ou absent) : voix edge proche en attendant
+      const v = VOIX_QWEN_TOUTES.find(x => x.id === voix) || VOIX.find(x => x.id === voix)
       serveurVoix().stdin.write(JSON.stringify({ id, texte, voix: v && v.repli ? v.repli : voix, debit: CONFIG.debitVoix }) + '\n')
     }
     setTimeout(() => { if (ttsAttente.has(id)) { ttsAttente.delete(id); ok(null) } }, 20000)
@@ -388,8 +410,10 @@ static void Main(){Thread.Sleep(60);keybd_event(0x5B,0,0,UIntPtr.Zero);keybd_eve
 function demarrageAuto() {
   if (!app.isPackaged) {
     // en développement : raccourci « electron.exe <dossier> » dans le dossier Démarrage
-    const lnk = path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'Barre Claude.lnk')
+    const demarrage = path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')
+    const lnk = path.join(demarrage, 'Hey Claude.lnk')
     if (fs.existsSync(lnk)) return
+    fs.rmSync(path.join(demarrage, 'Barre Claude.lnk'), { force: true })
     const ps = `$s=(New-Object -ComObject WScript.Shell).CreateShortcut('${lnk.replace(/'/g, "''")}');$s.TargetPath='${process.execPath.replace(/'/g, "''")}';$s.Arguments='"${DOSSIER.replace(/'/g, "''")}"';$s.WorkingDirectory='${DOSSIER.replace(/'/g, "''")}';$s.WindowStyle=7;$s.Save()`
     execFile('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true }, () => {})
   } else app.setLoginItemSettings({ openAtLogin: true })
@@ -403,6 +427,7 @@ ipcMain.on('taille', (_, h) => {
   if (b.height !== HAUTEUR) win.setBounds({ x: b.x, y: Math.round(zone.y + zone.height - HAUTEUR), width: LARGEUR, height: HAUTEUR })
 })
 ipcMain.on('demander', (_, t) => demander(t))
+ipcMain.on('voix-annuler', () => annulerVoix())
 ipcMain.on('arreter', () => { arreter(); envoyer({ k: 'fin', arrete: true }) })
 ipcMain.on('nouvelle', () => { arreter(); session.id = null; session.conv = null })
 ipcMain.on('memoriser', (_, e) => memoriser(e))
@@ -441,10 +466,14 @@ app.whenReady().then(() => {
     try { if (globalShortcut.register(r, basculer)) { raccourciActif = r; break } } catch { /* raccourci invalide */ }
   }
   tray = new Tray(nativeImage.createEmpty())
-  tray.setToolTip(`Barre Claude · ${raccourciActif.replace('Control', 'Ctrl').replace('Space', 'Espace')}`)
+  tray.setToolTip(`Hey Claude · ${raccourciActif.replace('Control', 'Ctrl').replace('Space', 'Espace')}`)
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `Ouvrir (${raccourciActif.replace('Control', 'Ctrl').replace('Space', 'Espace')})`, click: montrer },
     { label: 'Choisir la voix…', click: () => { montrer(); setTimeout(() => win.webContents.send('panneau-voix'), 350) } },
+    { label: 'Voix naturelle (carte graphique)', type: 'checkbox', checked: CONFIG.voixNaturelle !== false, click: m => {
+      CONFIG.voixNaturelle = m.checked; sauverConfig()
+      if (m.checked) { majVoix(); serveurQwen(); installerVoixNaturelle() } else { if (qwen) qwen.kill(); majVoix() }
+    } },
     { label: 'Nouvelle conversation', click: () => { arreter(); session.id = null } },
     { type: 'separator' },
     { label: 'Quitter', click: () => app.quit() },
@@ -460,6 +489,36 @@ let PYTHON = 'python'
 function lancer(cmd, args, ms = 300000) {
   return new Promise(ok => execFile(cmd, args, { windowsHide: true, timeout: ms, maxBuffer: 1 << 24 }, (err, out, errs) => ok({ ok: !err, out: String(out || ''), err: String(errs || err || '') })))
 }
+// voix naturelles locales : venv Python + Qwen3-TTS accéléré, seulement avec une carte NVIDIA (en fond, ~4 Go)
+let installationVoix = false
+async function installerVoixNaturelle() {
+  if (installationVoix || CONFIG.voixNaturelle === false) return
+  // extraits de référence des voix livrés avec l'app
+  const refs = app.isPackaged ? path.join(process.resourcesPath, 'voix-ref') : path.join(DOSSIER, 'voix-ref')
+  if (fs.existsSync(refs)) for (const f of fs.readdirSync(refs)) {
+    const cible = path.join(QWEN_VOIX, f)
+    if (!fs.existsSync(cible)) { fs.mkdirSync(QWEN_VOIX, { recursive: true }); fs.copyFileSync(path.join(refs, f), cible) }
+  }
+  if (fs.existsSync(QWEN_PY) && (await lancer(QWEN_PY, ['-c', 'import faster_qwen3_tts, soundfile'], 120000)).ok) { majVoix(); return }
+  if (!(await lancer('nvidia-smi', ['-L'], 20000)).ok) { noter('voix naturelle : pas de carte NVIDIA, on garde edge'); return }
+  installationVoix = true
+  noter('voix naturelle : installation (torch + Qwen3-TTS, plusieurs minutes)')
+  const etapes = [
+    [PYTHON, ['-m', 'venv', path.join(QWEN_DIR, 'venv')]],
+    [QWEN_PY, ['-m', 'pip', 'install', '--quiet', '--upgrade', 'pip']],
+    [QWEN_PY, ['-m', 'pip', 'install', '--quiet', 'torch', '--index-url', 'https://download.pytorch.org/whl/cu128']],
+    [QWEN_PY, ['-m', 'pip', 'install', '--quiet', 'faster-qwen3-tts', 'soundfile', 'transformers==5.15.1']],
+  ]
+  for (const [cmd, args] of etapes) {
+    if (args[1] === 'venv' && fs.existsSync(QWEN_PY)) continue
+    const r = await lancer(cmd, args, 3600000)
+    if (!r.ok) { noter('voix naturelle : échec ' + args.slice(0, 4).join(' ') + ' : ' + r.err.slice(-300)); installationVoix = false; return }
+  }
+  installationVoix = false
+  noter('voix naturelle installée (le modèle se télécharge au premier chargement)')
+  majVoix(); serveurQwen()
+}
+
 async function installation() {
   // 1) Python + edge-tts pour la voix
   for (const py of ['python', 'py']) {
@@ -472,6 +531,7 @@ async function installation() {
     noter(r.ok ? 'edge-tts installé' : 'edge-tts : échec ' + r.err.slice(0, 300))
     if (tts) { tts.kill(); tts = null }
   }
+  installerVoixNaturelle()
   // 2) plugins econome + pilote (livrés avec l'app), seulement s'ils ne sont pas déjà là
   if (!app.isPackaged || CONFIG.pluginsInstalles) return
   const claude = cheminClaude()

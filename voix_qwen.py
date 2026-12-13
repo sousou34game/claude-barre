@@ -43,20 +43,43 @@ for n in sorted(f[:-4] for f in os.listdir(VOIX) if f.endswith(".txt")):
 sys.stdout = _stdout
 repondre({"pret": True})
 
+# la barre écrit dans ce fichier le plus petit id encore voulu (l'utilisateur a coupé la voix / relancé une demande)
+ANNULE = sys.argv[2] if len(sys.argv) > 2 else os.path.join(DOSSIER, "annule.txt")
+
+
+def annule(i):
+    try:
+        return i < int(open(ANNULE).read().strip() or 0)
+    except (OSError, ValueError):
+        return False
+
+
+# chaque phrase est envoyée par morceaux (~0,8 s de son) dès qu'ils sont calculés : la voix démarre presque tout de suite
 for ligne in sys.stdin:  # lu seulement une fois prêt (avant, la barre parle avec edge)
     try:
         r = json.loads(ligne)
     except ValueError:
         continue
+    i = r.get("id")
+    if annule(i):
+        repondre({"id": i, "fin": True})
+        continue
     try:
         a, t = ref(r.get("voix") or "malik")
         _stdout, sys.stdout = sys.stdout, sys.stderr
+        k = 0
         try:
-            w, sr = modele.generate_voice_clone(text=r["texte"], language="French", ref_audio=a, ref_text=t)
+            for w, sr, _ in modele.generate_voice_clone_streaming(text=r["texte"], language="French", ref_audio=a, ref_text=t, chunk_size=10):
+                if annule(i):
+                    break
+                f = os.path.join(DOSSIER, f"q{os.getpid()}-{i}-{k}.wav")
+                sf.write(f, w, sr)
+                sys.stdout = _stdout
+                repondre({"id": i, "morceau": f})
+                sys.stdout = sys.stderr
+                k += 1
         finally:
             sys.stdout = _stdout
-        f = os.path.join(DOSSIER, f"q{os.getpid()}-{r['id']}.wav")
-        sf.write(f, w[0], sr)
-        repondre({"id": r["id"], "fichier": f})
+        repondre({"id": i, "fin": True})
     except Exception as e:
-        repondre({"id": r.get("id"), "erreur": str(e)})
+        repondre({"id": i, "erreur": str(e)})

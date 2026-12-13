@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<title>Barre Claude</title>
+<title>Hey Claude</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob:">
 <style>
   @property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
@@ -396,6 +396,11 @@ const VOIX = (() => {
         const { audio, plage } = file.shift()
         const b64 = await audio
         if (g !== generation) break
+        if (b64 && b64.flux) { // voix naturelle : morceaux joués dès qu'ils arrivent
+          await jouerFlux(b64.flux, plage, g)
+          if (plage && g === generation) finirFondu(plage)
+          continue
+        }
         let tampon = null
         if (b64) try { tampon = await ctx.decodeAudioData(Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer) } catch { tampon = null }
         if (g !== generation) break
@@ -411,6 +416,44 @@ const VOIX = (() => {
       if (file.length) lire() // arrivé pendant un arrêt : nouvelle boucle propre
     }
   }
+  // ── voix en flux : la phrase arrive par morceaux (~0,8 s), enchaînés sans blanc sur l'horloge audio ──
+  const flux = new Map(), sourcesFlux = new Set()
+  B.sur('voix-morceau', m => {
+    const e = flux.get(m.id) || { morceaux: [], fin: false }
+    flux.set(m.id, e)
+    if (m.b64) e.morceaux.push(m.b64)
+    if (m.fin) e.fin = true
+  })
+  const pause = ms => new Promise(r => setTimeout(r, ms))
+  async function jouerFlux(id, plage, g) {
+    if (!flux.has(id)) flux.set(id, { morceaux: [], fin: false })
+    const e = flux.get(id), longueur = plage ? plage[1] - plage[0] : 0
+    let t0 = null, prochain = 0, total = 0
+    const suivreFlux = () => {
+      if (g !== generation || !plage || t0 === null) return
+      const estime = e.fin ? total : Math.max(total, longueur / 14)
+      let f = (ctx.currentTime - t0) / Math.max(.2, estime - .1)
+      if (!e.fin) f = Math.min(f, .97)
+      avancer(plage, Math.min(1, f))
+      if (f < 1 || !e.fin) requestAnimationFrame(suivreFlux)
+    }
+    const debut = Date.now()
+    while (g === generation) {
+      if (e.morceaux.length) {
+        let tampon = null
+        try { tampon = await ctx.decodeAudioData(Uint8Array.from(atob(e.morceaux.shift()), c => c.charCodeAt(0)).buffer) } catch { continue }
+        if (g !== generation) break
+        const src = ctx.createBufferSource(); src.buffer = tampon; src.connect(analyseur)
+        const quand = Math.max(ctx.currentTime + .03, prochain)
+        src.start(quand); sourcesFlux.add(src); src.onended = () => sourcesFlux.delete(src)
+        if (t0 === null) { t0 = quand; requestAnimationFrame(suivreFlux); B.log(`flux #${id} 1er son après ${Date.now() - debut} ms`) }
+        prochain = quand + tampon.duration; total += tampon.duration
+      } else if (e.fin || Date.now() - debut > 30000) break
+      else await pause(30)
+    }
+    flux.delete(id)
+    while (g === generation && ctx.currentTime < prochain) await pause(40)
+  }
   function fin() {
     corps.classList.remove('parole'); B.parle(false)
     LOGO.audio(new Float32Array(12), 0)
@@ -420,6 +463,8 @@ const VOIX = (() => {
     generation++; file = []
     if (source) { try { source.onended = null; source.stop() } catch {} source = null }
     if (finJouer) { const f = finJouer; finJouer = null; f() }
+    for (const src of sourcesFlux) { try { src.stop() } catch {} }
+    sourcesFlux.clear(); flux.clear(); B.annulerVoix()
     if (enLecture) { enLecture = false; fin() }
     toutMontrer() // voix coupée : plus rien à attendre, tout le texte s'affiche
   }
@@ -533,13 +578,13 @@ function parlerLaSuite(tout) {
     // phrases regroupées en morceaux d'environ 140 caractères : moins de coupures entre les phrases.
     // 'pause' (le texte s'arrête, ou une action commence) : on dit ce qui est complet, même court.
     // la toute première phrase part seule et tout de suite : la voix (et le texte) démarrent plus vite
-    if (tout || ditJusqua === 0 || morceau.trim().length >= 140) {
+    if (tout || ditJusqua === 0 || morceau.trim().length >= (voixNaturelle ? 1 : 140)) {
       if (!VOIX.dire(morceau, [ditJusqua, ditJusqua + fin])) montrerJusqua(ditJusqua + fin)
       ditJusqua += fin
     }
   }
 }
-let minuteurParole = 0
+let minuteurParole = 0, voixNaturelle = false
 
 function majEnvoyer() { envoyerBtn.disabled = !(occupe || VOIX.enCours() || saisie.value.trim() || fichiers.length) }
 
@@ -744,7 +789,7 @@ function listeVoix(liste, choisie) {
     b.onclick = () => {
       boite.querySelectorAll('.voix-ligne').forEach(x => x.classList.remove('choisie', 'joue'))
       b.classList.add('choisie', 'joue')
-      B.choisirVoix(v.id); VOIX.essai(v.id)
+      B.choisirVoix(v.id); voixNaturelle = v.id.startsWith('qwen:'); VOIX.essai(v.id)
       setTimeout(() => b.classList.remove('joue'), 3500)
     }
     boite.appendChild(b)
@@ -774,6 +819,7 @@ B.sur('ouvrir', () => {
 })
 B.sur('fermer', () => { corps.classList.remove('ouvert') })
 B.config().then(c => {
+  voixNaturelle = String(c.voix).startsWith('qwen:')
   listeVoix(c.liste, c.voix)
   majVoixActive(c.voixActive)
   $('#kbd-raccourci').textContent = c.raccourci.replace('Control', 'Ctrl').replace('Shift', 'Maj').replace('Space', 'Espace').replace(/\+/g, ' + ')
