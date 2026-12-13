@@ -2,7 +2,7 @@
 //   overlay.exe <fichier overlay.txt>
 // 1) Un petit personnage Claude (l'étincelle, avec des yeux) file vers l'endroit où Claude regarde ou clique,
 //    avec des bulles (« Je regarde… », « Clic ! », la note de l'action). Invisible pour les captures d'écran
-//    (WDA_EXCLUDEFROMCAPTURE) : Claude voit l'écran normalement.
+//    Caché par pilote.exe pendant ses captures : Claude voit l'écran normalement.
 // 2) (panneau de chat désactivé : remplacé par la barre Claude)
 // Fenêtres « layered » à alpha par pixel (UpdateLayeredWindow) : elles laissent passer les clics
 // et ne prennent jamais le focus.
@@ -224,7 +224,6 @@ public class Couche : Calque {
 // Fenêtre layered dessinée directement dans une section DIB (pas d'allocation par image), déplacée par
 // UpdateLayeredWindow. Ressort amorti vers la cible, yeux qui regardent où il va, clignements, bulles.
 public class Perso : Calque {
-  [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint a);
   [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFO bi, uint u, out IntPtr bits, IntPtr s, uint o);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out Natif.POINT p);
   [StructLayout(LayoutKind.Sequential)] struct BITMAPINFO {
@@ -250,9 +249,10 @@ public class Perso : Calque {
   public Perso() {
     W = (int)(560 * E); H = (int)(190 * E);
     cxL = W / 2f; cyL = H - 52 * E;
-    Text = "Claude";
+    // pas de WDA_EXCLUDEFROMCAPTURE : Shadow (PC cloud) prend la fenêtre pour une vidéo protégée et coupe l'image.
+    // C'est pilote.exe qui cache ce personnage (trouvé par ce titre) pendant ses captures.
+    Text = "Claude pilote personnage";
     var h = Handle;
-    try { SetWindowDisplayAffinity(h, 0x11); } catch { }   // WDA_EXCLUDEFROMCAPTURE : absent des captures
     IntPtr ecran = Natif.GetDC(IntPtr.Zero);
     memDc = Natif.CreateCompatibleDC(ecran);
     var bi = new BITMAPINFO(); bi.biSize = 40; bi.biWidth = W; bi.biHeight = -H; bi.biPlanes = 1; bi.biBitCount = 32;

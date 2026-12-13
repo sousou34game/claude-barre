@@ -31,6 +31,7 @@ public static class Pilote {
   delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
@@ -217,7 +218,12 @@ public static class Pilote {
     if (a.Length >= 9 && w < 800) echelle = Math.Max(0.5, w / 800.0);
     int iw = (int)Math.Round(w / echelle), ih = (int)Math.Round(h / echelle);
     using (var brut = new Bitmap(w, h, PixelFormat.Format24bppRgb)) {
-      using (var g = Graphics.FromImage(brut)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+      // le personnage Claude de l'overlay se cache le temps de la capture (Claude voit l'écran tel quel)
+      IntPtr perso = FindWindow(null, "Claude pilote personnage");
+      bool cache = perso != IntPtr.Zero && IsWindowVisible(perso);
+      if (cache) { ShowWindow(perso, 0); Thread.Sleep(45); }
+      try { using (var g = Graphics.FromImage(brut)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy); }
+      finally { if (cache) ShowWindow(perso, 4); }
       using (var img = new Bitmap(iw, ih, PixelFormat.Format24bppRgb)) {
         using (var g = Graphics.FromImage(img)) {
           // réduction nette : bicubique haute qualité, bords sans halo (l'ancien bilinéaire + JPEG 70 rendait le texte flou)
