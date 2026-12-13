@@ -137,51 +137,98 @@ const CONSIGNE_VOIX = `Tu es interrogé depuis « Hey Claude » : une barre flot
 - Création ou amélioration de quelque chose de visible (app, site, jeu, interface, image, 3D) : MONTRE l'avancement. Après chaque étape importante, regarde le résultat en image (capture de la page ou de l'appli, rendu) : chaque image que tu regardes s'affiche dans la barre, sous tes mots. Annonce-le simplement (« Je te montre où j'en suis. »).
 - Termine par une phrase claire sur le résultat (« Voilà, c'est écrit dans le Bloc-notes. ») et, s'il y a un souci ou une décision à prendre, dis-le simplement.`
 
-let proc = null
 let session = { id: null, derniere: 0, conv: null }   // conv = clé de la conversation dans l'historique
 
+// ───────── moteur : UN processus Claude Code gardé ouvert et prêt (stream-json en entrée) ─────────
+// Avant : un claude.exe lancé à chaque demande = ~12 s de démarrage (plugins, serveurs MCP) avant le 1er mot.
+// Maintenant : le processus suivant est déjà chaud ; seuls les plugins utiles à la barre (pilote) sont chargés,
+// sans serveurs MCP ; le modèle est choisi ici instantanément (le routeur econome coûtait ~1,5 s par demande).
+let moteur = null   // { p, session, modele, enCours }
+function reglagesMoteur() {
+  const plugins = {}
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8'))
+    for (const k of Object.keys(st.enabledPlugins || {})) plugins[k] = /^pilote@/.test(k)
+  } catch { /* réglages illisibles : on garde ceux de l'utilisateur */ }
+  for (const k of ['econome@mes-plugins', 'econome@claude-barre', 'sculpteur@mes-plugins']) plugins[k] = false
+  return JSON.stringify({ enabledPlugins: plugins, modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'medium' }, 'claude-opus-5-5': { effortLevel: 'medium' } } })
+}
+// demande simple (question, réglage, pilotage) → Sonnet ; code, création, projet → Opus
+function choisirModele(texte) {
+  return texte.length > 400 || /\b(code|coder|programme|programmer|script|appli|application|site|jeu|bug|bugs|d[ée]bogue|d[ée]veloppe|projet|fonction|refais|am[ée]liore|construis|cr[ée]e[rz]? (une|un|moi)|modifie le|plugin|3d|blender)\b/i.test(texte) ? 'opus' : 'sonnet'
+}
+function lancerMoteur(reprise) {
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    '--permission-mode', 'bypassPermissions', '--append-system-prompt', CONSIGNE_VOIX,
+    '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', reglagesMoteur(), '--model', 'sonnet']
+  if (reprise) args.push('--resume', reprise)
+  let p
+  try { p = spawn(cheminClaude(), args, { cwd: CONFIG.dossierTravail, windowsHide: true, env: { ...process.env, CLAUDE_BARRE: '1' } }) }
+  catch (err) { noter('moteur : ' + err); return null }
+  const m = { p, session: reprise || null, modele: 'sonnet', enCours: false, erreurs: '' }
+  moteur = m
+  p.stderr.on('data', d => { m.erreurs = (m.erreurs + d).slice(-2000) })
+  p.stdin.on('error', () => { /* processus mort : géré à la fermeture */ })
+  readline.createInterface({ input: p.stdout }).on('line', ligne => {
+    let j
+    try { j = JSON.parse(ligne) } catch { return }
+    if (j.session_id) m.session = j.session_id
+    if (moteur !== m || !m.enCours) return
+    traiter(j)
+    if (j.type === 'result') finTour(m, 0)
+  })
+  p.on('close', code => {
+    if (m.enCours) { if (!finRecue) envoyer({ k: 'erreur', t: m.erreurs.trim().split('\n').pop() || `Claude s'est arrêté (code ${code})` }); finTour(m, code) }
+    if (moteur === m) { moteur = null; if (!quitter) setTimeout(() => { if (!moteur && !quitter) lancerMoteur(session.id) }, 1500) }
+  })
+  return m
+}
+let quitter = false
+// conversation changée (nouvelle, historique) : le moteur chaud suit tout de suite
+function prechauffer() {
+  if (occupe || quitter) return
+  if (!moteur || (moteur.session || null) !== (session.id || null)) { tuerMoteur(); lancerMoteur(session.id) }
+}
+function tuerMoteur() {
+  const m = moteur
+  moteur = null
+  if (m && m.p && m.p.pid) { m.enCours = false; execFile('taskkill', ['/pid', String(m.p.pid), '/T', '/F'], () => {}) }
+}
 function demander(texte) {
-  if (proc) arreter()
+  if (occupe) arreter()
   const maintenant = Date.now()
   if (maintenant - session.derniere > CONFIG.nouvelleConversationApresMin * 60000) { session.id = null; session.conv = null }
   session.derniere = maintenant
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--permission-mode', 'bypassPermissions', '--append-system-prompt', CONSIGNE_VOIX]
-  if (session.id) args.push('--resume', session.id)
-  occupe = true
+  // le moteur chaud doit être sur la bonne conversation (nouvelle, reprise depuis l'historique…)
+  if (!moteur || (moteur.session || null) !== (session.id || null) || moteur.p.exitCode !== null) { tuerMoteur(); lancerMoteur(session.id) }
+  if (!moteur) { envoyer({ k: 'erreur', t: 'Claude Code introuvable' }); return }
+  const m = moteur
+  const modele = choisirModele(texte)
+  if (modele !== m.modele) { m.modele = modele; m.p.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'm' + maintenant, request: { subtype: 'set_model', model: modele } }) + '\n') }
+  noter(`demande (${modele}) : ${texte.slice(0, 80)}`)
+  occupe = true; m.enCours = true; finRecue = false
   envoyer({ k: 'debut', nouvelle: !session.id })
-  let p
-  try {
-    p = spawn(cheminClaude(), args, { cwd: CONFIG.dossierTravail, windowsHide: true, env: { ...process.env, CLAUDE_BARRE: '1' } })
-  } catch (err) { occupe = false; envoyer({ k: 'erreur', t: String(err) }); return }
-  proc = p
-  p.stdin.end(texte)
-  const rl = readline.createInterface({ input: p.stdout })
-  let erreurs = ''
-  p.stderr.on('data', d => { erreurs = (erreurs + d).slice(-2000) })
-  rl.on('line', ligne => {
-    let j
-    try { j = JSON.parse(ligne) } catch { return }
-    if (proc !== p) return
-    traiter(j)
-  })
-  p.on('close', code => {
-    if (proc !== p) return
-    proc = null
-    occupe = false
-    noter(`claude fini code=${code} session=${session.id}`)
-    if (code && code !== 0 && !finRecue) envoyer({ k: 'erreur', t: erreurs.trim().split('\n').pop() || `Claude s'est arrêté (code ${code})` })
-    envoyer({ k: 'fin' })
-    finRecue = false
-    // la barre a été fermée pendant le travail : petite notification, un clic la rouvre sur la réponse
-    if (!visible && Notification.isSupported()) {
-      const corps = derniereReponse.replace(/```[\s\S]*?```/g, ' ').replace(/[*#`_>]/g, '').replace(/\s+/g, ' ').trim()
-      const n = new Notification({ title: 'Hey Claude a fini', body: corps.length > 180 ? corps.slice(0, 177) + '…' : corps || 'Réponse prête.', silent: true, icon: path.join(DOSSIER, 'build', 'icon.png') })
-      n.on('click', montrer); n.show()
-    }
-    derniereReponse = ''
-  })
+  m.p.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: texte } }) + '\n')
 }
+function finTour(m, code) {
+  if (!m.enCours) return
+  m.enCours = false
+  occupe = false
+  noter(`claude fini code=${code} session=${session.id}`)
+  envoyer({ k: 'fin' })
+  finRecue = false
+  // la barre a été fermée pendant le travail : petite notification, un clic la rouvre sur la réponse
+  if (!visible && Notification.isSupported()) {
+    const corps = derniereReponse.replace(/```[\s\S]*?```/g, ' ').replace(/[*#`_>]/g, '').replace(/\s+/g, ' ').trim()
+    const n = new Notification({ title: 'Hey Claude a fini', body: corps.length > 180 ? corps.slice(0, 177) + '…' : corps || 'Réponse prête.', silent: true, icon: path.join(DOSSIER, 'build', 'icon.png') })
+    n.on('click', montrer); n.show()
+  }
+  derniereReponse = ''
+}
+// conversation expirée pendant que la barre dort : on prépare déjà un moteur neuf
+setInterval(() => {
+  if (!occupe && session.id && Date.now() - session.derniere > CONFIG.nouvelleConversationApresMin * 60000) { session.id = null; session.conv = null; tuerMoteur(); lancerMoteur(null) }
+}, 60000)
 
 let finRecue = false, derniereReponse = ''
 function traiter(j) {
@@ -301,11 +348,12 @@ function phraseOrale(nom, i) {
   return ''
 }
 
+// arrêter la réponse en cours : le moteur est remplacé par un neuf sur la même conversation (rien n'est perdu)
 function arreter() {
-  const p = proc
-  proc = null
+  if (!occupe) return
   occupe = false
-  if (p && p.pid) execFile('taskkill', ['/pid', String(p.pid), '/T', '/F'], () => {})
+  tuerMoteur()
+  lancerMoteur(session.id)
 }
 
 function envoyer(m) { if (win && !win.isDestroyed()) win.webContents.send('claude', m) }
@@ -449,7 +497,7 @@ ipcMain.handle('coller-image', (_, octets) => {
 })
 ipcMain.on('voix-annuler', () => annulerVoix())
 ipcMain.on('arreter', () => { arreter(); envoyer({ k: 'fin', arrete: true }) })
-ipcMain.on('nouvelle', () => { arreter(); session.id = null; session.conv = null })
+ipcMain.on('nouvelle', () => { arreter(); session.id = null; session.conv = null; prechauffer() })
 ipcMain.on('memoriser', (_, e) => memoriser(e))
 ipcMain.on('demande', (_, q) => { histo.demandes = [q, ...histo.demandes.filter(x => x !== q)].slice(0, 200); sauverHisto() })
 ipcMain.handle('historique', () => ({
@@ -460,7 +508,7 @@ ipcMain.handle('historique', () => ({
 ipcMain.handle('conversation', (_, cle) => {
   const c = histo.conversations.find(x => x.cle === cle)
   if (!c) return null
-  arreter(); session.conv = c.cle; session.id = c.reprise || c.cle; session.derniere = Date.now()
+  arreter(); session.conv = c.cle; session.id = c.reprise || c.cle; session.derniere = Date.now(); prechauffer()
   return { titre: c.titre, echanges: c.echanges.map(e => ({ q: e.q, r: e.r, captures: e.captures.filter(f => fs.existsSync(f)).map(f => { try { return { src: vignette(nativeImage.createFromPath(f)), fichier: f } } catch { return null } }).filter(Boolean) })) }
 })
 ipcMain.on('ouvrir-capture', (_, f) => { if (typeof f === 'string' && path.resolve(f).startsWith(path.resolve(CAPTURES))) shell.openPath(f) })
@@ -485,6 +533,7 @@ ipcMain.on('voix-active', (_, v) => { CONFIG.voixActive = v; sauverConfig() })
 let raccourciActif = ''
 app.whenReady().then(() => {
   creerFenetre()
+  lancerMoteur(null)   // Claude déjà prêt pour la 1re demande
   for (const r of [CONFIG.raccourci, CONFIG.raccourciSecours]) {
     try { if (globalShortcut.register(r, basculer)) { raccourciActif = r; break } } catch { /* raccourci invalide */ }
   }
@@ -498,7 +547,7 @@ app.whenReady().then(() => {
       CONFIG.voixNaturelle = m.checked; sauverConfig()
       if (m.checked) { majVoix(); serveurQwen(); installerVoixNaturelle() } else { if (qwen) qwen.kill(); majVoix() }
     } },
-    { label: 'Nouvelle conversation', click: () => { arreter(); session.id = null } },
+    { label: 'Nouvelle conversation', click: () => { arreter(); session.id = null; session.conv = null; prechauffer() } },
     { label: "Petit Claude à l'ouverture", type: 'checkbox', checked: CONFIG.coucou !== false, click: m => { CONFIG.coucou = m.checked; sauverConfig() } },
     { type: 'separator' },
     { label: 'Quitter', click: () => app.quit() },
@@ -670,5 +719,5 @@ async function installation() {
 }
 
 app.on('second-instance', () => montrer())
-app.on('will-quit', () => { globalShortcut.unregisterAll(); arreter(); if (tts) tts.kill() })
+app.on('will-quit', () => { globalShortcut.unregisterAll(); quitter = true; tuerMoteur(); if (tts) tts.kill() })
 app.on('window-all-closed', e => e.preventDefault())
