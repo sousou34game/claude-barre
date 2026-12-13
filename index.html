@@ -103,6 +103,9 @@
   .interrupteur i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .25s var(--ressort); }
   .interrupteur input:checked + i { background: var(--claude); }
   .interrupteur input:checked + i::after { transform: translateX(14px); }
+  .voix-groupe { grid-column: 1 / -1; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--doux); padding: 8px 4px 2px; }
+  .voix-groupe:first-child { padding-top: 0; }
+  body.qwen-attente .voix-ligne.naturelle small::after { content: ' · se prépare…'; color: var(--claude); }
   #liste-voix { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; max-height: 290px; overflow-y: auto; padding-right: 2px; }
   .voix-ligne {
     display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; border: 1px solid transparent;
@@ -787,9 +790,17 @@ $('#voix-on').onchange = e => { majVoixActive(e.target.checked); B.voixActive(e.
 const LECTURE = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>'
 function listeVoix(liste, choisie) {
   const boite = $('#liste-voix'); boite.textContent = ''
+  let groupe = null
   for (const v of liste) {
+    const nat = v.id.startsWith('qwen:')
+    if (liste.some(x => x.id.startsWith('qwen:')) && groupe !== nat) {
+      groupe = nat
+      const t = document.createElement('div'); t.className = 'voix-groupe'
+      t.textContent = nat ? 'Voix naturelles · sur ton PC' : 'Voix classiques · en ligne'
+      boite.appendChild(t)
+    }
     const b = document.createElement('button')
-    b.type = 'button'; b.className = 'voix-ligne' + (v.id === choisie ? ' choisie' : '')
+    b.type = 'button'; b.className = 'voix-ligne' + (nat ? ' naturelle' : '') + (v.id === choisie ? ' choisie' : '')
     b.innerHTML = `<span class="lecture">${LECTURE}</span><span><b></b><small></small></span>`
     b.querySelector('b').textContent = v.nom; b.querySelector('small').textContent = v.desc
     b.title = 'Écouter et choisir ' + v.nom
@@ -825,7 +836,9 @@ B.sur('ouvrir', () => {
   setTimeout(() => saisie.focus(), 60)
 })
 B.sur('fermer', () => { corps.classList.remove('ouvert') })
+B.sur('voix-pret', () => corps.classList.remove('qwen-attente'))
 B.config().then(c => {
+  corps.classList.toggle('qwen-attente', c.liste.some(v => v.id.startsWith('qwen:')) && !c.qwenPret)
   voixNaturelle = String(c.voix).startsWith('qwen:')
   listeVoix(c.liste, c.voix)
   majVoixActive(c.voixActive)

@@ -379,7 +379,7 @@ function serveurQwen() {
   readline.createInterface({ input: qwen.stdout }).on('line', l => {
     try {
       const r = JSON.parse(l)
-      if (r.pret) { qwenPret = true; noter('voix Qwen prête'); return }
+      if (r.pret) { qwenPret = true; noter('voix Qwen prête'); if (win && !win.isDestroyed()) win.webContents.send('voix-pret'); return }
       if (r.morceau) {
         const b = fs.readFileSync(r.morceau); fs.unlink(r.morceau, () => {})
         if (win && !win.isDestroyed()) win.webContents.send('voix-morceau', { id: r.id, b64: b.toString('base64') })
@@ -476,7 +476,7 @@ ipcMain.on('log', (_, t) => noter('page ' + t))
 ipcMain.on('dictee', () => dictee())
 ipcMain.on('icone', (_, url) => { if (tray) tray.setImage(nativeImage.createFromDataURL(url)) })
 ipcMain.handle('voix', (_, t) => parler(t))
-ipcMain.handle('config', () => ({ raccourci: raccourciActif, voixActive: CONFIG.voixActive, voix: CONFIG.voix, liste: VOIX }))
+ipcMain.handle('config', () => ({ raccourci: raccourciActif, voixActive: CONFIG.voixActive, voix: CONFIG.voix, liste: VOIX, qwenPret }))
 ipcMain.handle('voix-essai', (_, id) => {
   const v = VOIX.find(x => x.id === id)
   return parler(`Salut, moi c'est ${v ? v.nom : 'Claude'}. Dis-moi ce que je peux faire pour toi.`, id)
