@@ -1,6 +1,6 @@
 // Barre Claude : app invisible. Raccourci global → logo + barre en bas au centre de l'écran,
 // la demande part à Claude Code (mode headless, avec tes plugins), la réponse s'affiche et est lue à voix haute.
-const { app, BrowserWindow, globalShortcut, ipcMain, screen, Tray, Menu, nativeImage } = require('electron')
+const { app, BrowserWindow, globalShortcut, ipcMain, screen, Tray, Menu, nativeImage, shell } = require('electron')
 const { spawn, execFile } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -106,21 +106,22 @@ const CONSIGNE_VOIX = `Tu es interrogé depuis la « barre Claude » : une barre
 - Pas de markdown, pas de liste, pas de titre, pas d'emoji.
 - Question simple : réponds directement en 1 à 3 phrases.
 - Tâche avec des actions (piloter le PC, chercher, régler, modifier) : fais-la vraiment avec tes outils, et RACONTE-la : avant chaque étape, une phrase courte qui dit ce que tu fais et pourquoi, comme « Je regarde d'abord ton écran pour trouver la bonne fenêtre. », « Ok, j'ouvre le Bloc-notes. », « Ça n'a pas marché, j'essaie autrement. ». Pas plus d'une phrase par étape.
+- Création ou amélioration de quelque chose de visible (app, site, jeu, interface, image, 3D) : MONTRE l'avancement. Après chaque étape importante, regarde le résultat en image (capture de la page ou de l'appli, rendu) : chaque image que tu regardes s'affiche dans la barre, sous tes mots. Annonce-le simplement (« Je te montre où j'en suis. »).
 - Termine par une phrase claire sur le résultat (« Voilà, c'est écrit dans le Bloc-notes. ») et, s'il y a un souci ou une décision à prendre, dis-le simplement.`
 
 let proc = null
-let session = { id: null, derniere: 0 }
+let session = { id: null, derniere: 0, conv: null }   // conv = clé de la conversation dans l'historique
 
 function demander(texte) {
   if (proc) arreter()
   const maintenant = Date.now()
-  if (maintenant - session.derniere > CONFIG.nouvelleConversationApresMin * 60000) session.id = null
+  if (maintenant - session.derniere > CONFIG.nouvelleConversationApresMin * 60000) { session.id = null; session.conv = null }
   session.derniere = maintenant
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--permission-mode', 'bypassPermissions', '--append-system-prompt', CONSIGNE_VOIX]
   if (session.id) args.push('--resume', session.id)
   occupe = true
-  envoyer({ k: 'debut' })
+  envoyer({ k: 'debut', nouvelle: !session.id })
   let p
   try {
     p = spawn(cheminClaude(), args, { cwd: CONFIG.dossierTravail, windowsHide: true, env: { ...process.env, CLAUDE_BARRE: '1' } })
@@ -169,11 +170,60 @@ function traiter(j) {
     }
     return
   }
+  if (j.type === 'user') { images(j, sous); return }
   if (j.type === 'system' && j.subtype === 'ui_status' && j.text) { envoyer({ k: 'statut', t: j.text }); return }
   if (j.type === 'result' || j.total_cost_usd !== undefined) {
     finRecue = true
     if (j.is_error) envoyer({ k: 'erreur', t: typeof j.result === 'string' ? j.result : 'erreur' })
   }
+}
+
+// ───────── captures : chaque image que Claude regarde s'affiche dans la barre ─────────
+const CAPTURES = path.join(DONNEES, 'captures')
+let nCapture = 0, derniereSous = 0
+function images(j, sous) {
+  for (const b of (j.message && j.message.content) || []) {
+    if (b.type !== 'tool_result' || !Array.isArray(b.content)) continue
+    for (const c of b.content) if (c.type === 'image' && c.source && c.source.data) capture(c.source.data, sous)
+  }
+}
+function vignette(img) {
+  const { width } = img.getSize()
+  return 'data:image/jpeg;base64,' + (width > 900 ? img.resize({ width: 900, quality: 'good' }) : img).toJPEG(80).toString('base64')
+}
+function capture(b64, sous) {
+  // un agent (pilote) prend beaucoup de captures : une toutes les 8 s suffit pour suivre
+  if (sous && Date.now() - derniereSous < 8000) return
+  if (sous) derniereSous = Date.now()
+  try {
+    const img = nativeImage.createFromBuffer(Buffer.from(b64, 'base64'))
+    if (img.isEmpty()) return
+    fs.mkdirSync(CAPTURES, { recursive: true })
+    const f = path.join(CAPTURES, `${Date.now()}-${++nCapture}.jpg`)
+    fs.writeFileSync(f, img.toJPEG(90))
+    envoyer({ k: 'image', src: vignette(img), fichier: f })
+  } catch (err) { noter('capture : ' + err) }
+}
+function nettoyerCaptures() {
+  try { for (const n of fs.readdirSync(CAPTURES)) { const f = path.join(CAPTURES, n); if (Date.now() - fs.statSync(f).mtimeMs > 60 * 864e5) fs.unlinkSync(f) } } catch { /* rien */ }
+}
+
+// ───────── historique : conversations + demandes ─────────
+const HISTO = path.join(DONNEES, 'historique.json')
+let histo = { conversations: [], demandes: [] }
+try { histo = { ...histo, ...JSON.parse(fs.readFileSync(HISTO, 'utf8')) } } catch { /* premier lancement */ }
+let minuteurHisto = 0
+function sauverHisto() { clearTimeout(minuteurHisto); minuteurHisto = setTimeout(() => { try { fs.writeFileSync(HISTO, JSON.stringify(histo)) } catch { /* rien */ } }, 300) }
+function memoriser(e) {
+  if (!e || !e.q || !session.id) return
+  let c = session.conv && histo.conversations.find(x => x.cle === session.conv)
+  if (!c) { c = { cle: session.id, titre: e.q.slice(0, 90), cree: Date.now(), echanges: [] }; session.conv = c.cle } else histo.conversations.splice(histo.conversations.indexOf(c), 1)
+  histo.conversations.unshift(c)
+  c.reprise = session.id; c.maj = Date.now()
+  c.echanges.push({ q: e.q, r: String(e.r || '').slice(0, 20000), captures: (e.captures || []).filter(f => typeof f === 'string').slice(0, 30), t: Date.now() })
+  if (c.echanges.length > 60) c.echanges.splice(0, c.echanges.length - 60)
+  histo.conversations = histo.conversations.slice(0, 150)
+  sauverHisto()
 }
 
 function libelle(nom, i) {
@@ -309,7 +359,21 @@ ipcMain.on('taille', (_, h) => {
 })
 ipcMain.on('demander', (_, t) => demander(t))
 ipcMain.on('arreter', () => { arreter(); envoyer({ k: 'fin', arrete: true }) })
-ipcMain.on('nouvelle', () => { arreter(); session.id = null })
+ipcMain.on('nouvelle', () => { arreter(); session.id = null; session.conv = null })
+ipcMain.on('memoriser', (_, e) => memoriser(e))
+ipcMain.on('demande', (_, q) => { histo.demandes = [q, ...histo.demandes.filter(x => x !== q)].slice(0, 200); sauverHisto() })
+ipcMain.handle('historique', () => ({
+  conversations: histo.conversations.map(c => ({ cle: c.cle, titre: c.titre, maj: c.maj, n: c.echanges.length, texte: c.echanges.map(e => e.q).join(' ').slice(0, 2000) })),
+  demandes: histo.demandes,
+  active: session.conv,
+}))
+ipcMain.handle('conversation', (_, cle) => {
+  const c = histo.conversations.find(x => x.cle === cle)
+  if (!c) return null
+  arreter(); session.conv = c.cle; session.id = c.reprise || c.cle; session.derniere = Date.now()
+  return { titre: c.titre, echanges: c.echanges.map(e => ({ q: e.q, r: e.r, captures: e.captures.filter(f => fs.existsSync(f)).map(f => { try { return { src: vignette(nativeImage.createFromPath(f)), fichier: f } } catch { return null } }).filter(Boolean) })) }
+})
+ipcMain.on('ouvrir-capture', (_, f) => { if (typeof f === 'string' && path.resolve(f).startsWith(path.resolve(CAPTURES))) shell.openPath(f) })
 ipcMain.on('cacher', () => cacher())
 ipcMain.on('parle', (_, v) => { parle = v; noter(`parole ${v}`); if (!v && visible && !occupe && win && !win.isFocused()) setTimeout(() => { if (!parle && !occupe && !win.isFocused()) cacher() }, 6000) })
 ipcMain.on('log', (_, t) => noter('page ' + t))
@@ -342,6 +406,7 @@ app.whenReady().then(() => {
   tray.on('click', montrer)
   installation().catch(err => noter('installation : ' + err)).finally(() => serveurVoix())
   demarrageAuto()
+  nettoyerCaptures()
   if (process.argv.includes('--ouvrir')) win.webContents.once('did-finish-load', () => setTimeout(montrer, 300))
 })
 // ───────── premier lancement (version installée) : voix + plugins econome et pilote ─────────

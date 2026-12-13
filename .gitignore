@@ -4,3 +4,5 @@ outils/
 barre.log
 config.json
 *.exe
+historique.json
+captures/
