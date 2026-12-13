@@ -1,5 +1,7 @@
 // Overlay du plugin pilote (Windows) : compilé en overlay.exe (csc .NET Framework 4, C# 5).
-//   overlay.exe <fichier overlay.txt>
+//   overlay.exe <fichier overlay.txt> [dossier voix]
+//   overlay.exe --intro <dossier voix> [texte du raccourci]   (présentation complète, ~8 s puis quitte)
+//   overlay.exe --coucou <dossier voix> <x> <y>   (ouverture de Hey Claude : sort de la barre en (x,y), dit coucou, ~2,6 s)
 // 1) Un petit personnage Claude (l'étincelle, avec des yeux) file vers l'endroit où Claude regarde ou clique,
 //    avec des bulles (« Je regarde… », « Clic ! », la note de l'action). Invisible pour les captures d'écran
 //    Caché par pilote.exe pendant ses captures : Claude voit l'écran normalement.
@@ -31,6 +33,7 @@ public static class Overlay {
   public static long Fin;
   public static string Etat = "";
   public static string Vise = "", Bulle = "", Sons = "";
+  public static bool Intro, Court; public static float BarreX = -1, BarreY = -1; public static string Touche = "Ctrl+Espace";
   public static float E = 1f;   // échelle DPI
   public static List<KeyValuePair<string, string>> Messages = new List<KeyValuePair<string, string>>();
   static DateTime dernier = DateTime.MinValue;
@@ -41,6 +44,7 @@ public static class Overlay {
   [STAThread]
   public static int Main(string[] a) {
     if (a.Length < 1) return 1;
+    if (a[0] == "--intro" || a[0] == "--coucou") return LancerIntro(a);
     Fichier = a[0];
     if (a.Length > 1) Sons = a[1];   // dossier des petites répliques vocales du personnage (<clé>-<n>.wav + .txt)
     try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); } catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
@@ -76,6 +80,28 @@ public static class Overlay {
     anim.Start();
     Application.Run();
     GC.KeepAlive(verrou);
+    return 0;
+  }
+
+  // intro de Hey Claude : le personnage arrive, salue, montre le raccourci, puis plonge vers la barre
+  static int LancerIntro(string[] a) {
+    Intro = true; Court = a[0] == "--coucou";
+    if (a.Length > 1) Sons = a[1];
+    if (Court) { if (a.Length > 3) { float.TryParse(a[2], out BarreX); float.TryParse(a[3], out BarreY); } }
+    else if (a.Length > 2 && a[2].Trim().Length > 0) Touche = a[2].Trim();
+    // une seule animation à la fois : la nouvelle remplace l'ancienne
+    foreach (var pr in System.Diagnostics.Process.GetProcessesByName(System.Diagnostics.Process.GetCurrentProcess().ProcessName))
+      if (pr.Id != System.Diagnostics.Process.GetCurrentProcess().Id) try { pr.Kill(); } catch { }
+    try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); } catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
+    using (var g = Graphics.FromHwnd(IntPtr.Zero)) E = Math.Max(1f, g.DpiX / 96f);
+    Application.EnableVisualStyles();
+    var perso = new Perso();
+    perso.DemarrerIntro();
+    var anim = new System.Windows.Forms.Timer();
+    anim.Interval = 16;
+    anim.Tick += delegate { if (!perso.Pas()) Application.Exit(); };
+    anim.Start();
+    Application.Run();
     return 0;
   }
 
@@ -333,6 +359,7 @@ public class Perso : Calque {
   }
 
   string Dire(long t) {
+    if (Overlay.Intro) return texteIntro;
     if (t - tApparu < 2600) return (salut.Length > 0 ? salut : "Je prends la main !") + " · souris en haut à gauche = stop";
     if (texteBulle.Length > 0 && t - tBulle < 4500 && tBulle >= tVise - 400) return texteBulle;
     long a = t - tVise;
@@ -354,9 +381,10 @@ public class Perso : Calque {
     return "";
   }
 
-  public void Pas() {
-    if (!Visible && alpha <= 0.01f) { if (base.Visible) base.Visible = false; return; }
+  public bool Pas() {
     long t = Overlay.Maintenant();
+    if (Overlay.Intro) { if (!PasIntro(t)) return false; }
+    if (!Visible && alpha <= 0.01f) { if (base.Visible) base.Visible = false; return true; }
     float dt = 1f / 60f;
     alpha += (alphaCible - alpha) * .12f;
     // glisser : après l'arrivée au départ, il suit le geste jusqu'au point d'arrivée
@@ -373,7 +401,111 @@ public class Perso : Calque {
     ecrase *= .86f;
     if (t > tClign + 160) tClign = t + 2200 + hasard.Next(2600);
     Dessiner(t);
+    return true;
   }
+
+  // ───── intro (Hey Claude au démarrage) ─────
+  long tIntro; int etapeIntro = -1; string texteIntro = "";
+  float baseX, baseY;
+  public void DemarrerIntro() {
+    var ec = Screen.PrimaryScreen.WorkingArea;
+    baseX = ec.Left + ec.Width / 2f; baseY = ec.Bottom - 290 * E;
+    px = tx = baseX; py = baseY + 380 * E; ty = baseY; vx = vy = 0;   // il surgit du bas de l'écran
+    if (Overlay.Court && Overlay.BarreX >= 0) {   // il sort de la barre (son bord haut) et se pose juste au-dessus, à droite du logo
+      baseX = Overlay.BarreX; baseY = Overlay.BarreY - 62 * E;
+      px = tx = baseX; py = Overlay.BarreY + 30 * E; ty = baseY; alpha = 0f;
+    }
+    tIntro = Overlay.Maintenant(); tVise = tIntro - 99999; type = "intro";
+    Visible = true; alpha = 1f; alphaCible = 1f; base.Visible = true;
+  }
+  bool PasIntro(long t) {
+    long a = t - tIntro;
+    if (Overlay.Court) {   // version courte : sort, coucou + « Hey ! », replonge
+      int e = a < 300 ? 0 : a < 2000 ? 1 : a < 2700 ? 4 : 5;
+      if (e != etapeIntro) {
+        etapeIntro = e;
+        if (e == 1) { tClic = t; texteIntro = Replique("ouvre", ""); if (texteIntro.Length == 0) texteIntro = Replique("intro", "Hey !"); }
+        else if (e == 4) { texteIntro = ""; ty = Overlay.BarreY + 40 * E; alphaCible = 0f; }
+        else if (e == 5) return false;
+      }
+      if (e == 1) ty = baseY - (float)Math.Abs(Math.Sin(a / 1000.0 * 5.2)) * 9 * E;
+      return true;
+    }
+    int etape = a < 420 ? 0 : a < 2900 ? 1 : a < 5900 ? 2 : a < 7300 ? 3 : a < 8300 ? 4 : 5;
+    if (etape != etapeIntro) {
+      etapeIntro = etape;
+      if (etape == 1) { tClic = t; texteIntro = Replique("intro", "Hey ! Moi c'est Claude !"); }
+      else if (etape == 2) { texteIntro = Replique("raccourci", "Appuie sur Ctrl Espace pour me parler !"); if (Overlay.Touche != "Ctrl+Espace") texteIntro = "Appuie sur " + Overlay.Touche + " pour me parler !"; else texteIntro = "Appuie sur Ctrl + Espace pour me parler !"; }
+      else if (etape == 3) { texteIntro = Replique("bientot", "À tout de suite !"); tClic = t; }
+      else if (etape == 4) { texteIntro = ""; ty = Screen.PrimaryScreen.WorkingArea.Bottom - 30 * E; alphaCible = 0f; }   // plonge vers la barre
+      else if (etape == 5) return false;
+    }
+    // petits sauts de joie pendant le salut
+    if (etape == 1) ty = baseY - (float)Math.Abs(Math.Sin(a / 1000.0 * 5.2)) * 14 * E;
+    else if (etape == 2 || etape == 3) ty = baseY;
+    return true;
+  }
+  // main qui fait coucou + éclats d'apparition + touches du raccourci
+  void DessinerIntro(Graphics g, long t, float cx, float cy, float R) {
+    long a = t - tIntro;
+    // éclats d'apparition (étincelles qui partent en rond)
+    if (a > (Overlay.Court ? 260 : 380) && a < (Overlay.Court ? 1180 : 1300)) {
+      float f = (a - (Overlay.Court ? 260 : 380)) / 920f, ease = 1 - (1 - f) * (1 - f);
+      for (int i = 0; i < 9; i++) {
+        double ang = i / 9.0 * Math.PI * 2 + .3;
+        float d = R * (1.1f + 1.5f * ease);
+        Teinte.Etincelle(g, cx + (float)Math.Cos(ang) * d, cy + (float)Math.Sin(ang) * d, R * .2f * (1 - f * .6f), (float)(f * 3 + i), .4f, Teinte.A((int)(255 * (1 - f)), i % 2 == 0 ? Teinte.Orange : Teinte.OrangeClair));
+      }
+    }
+    // coucou de la main (étape du salut et de l'au revoir)
+    bool coucou = Overlay.Court ? a > 300 && a < 1900 : (a > 420 && a < 2900) || (a > 5900 && a < 7300);
+    mainA += ((coucou ? 1f : 0f) - mainA) * .2f;
+    if (mainA > .02f) {
+      int A = (int)(mainA * 255);
+      double s = t / 1000.0;
+      float ang = -1.05f + (float)Math.Sin(s * 11) * .42f;   // main levée qui se balance
+      float ex0 = cx + R * .78f, ey0 = cy - R * .05f;
+      float hx = ex0 + (float)Math.Cos(ang) * R * .95f * mainA, hy = ey0 + (float)Math.Sin(ang) * R * .95f * mainA;
+      using (var pen = new Pen(Teinte.A(A, Teinte.Orange), 3.6f * E)) {
+        pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+        g.DrawBezier(pen, ex0, ey0, ex0 + R * .35f, ey0 + R * .1f, hx - R * .1f, hy + R * .3f, hx, hy);
+      }
+      float rm = 7.5f * E;
+      using (var b = new SolidBrush(Teinte.A(A, Teinte.Creme))) g.FillEllipse(b, hx - rm, hy - rm, 2 * rm, 2 * rm);
+      using (var pen = new Pen(Teinte.A(A, Teinte.Orange), 2f * E)) g.DrawEllipse(pen, hx - rm, hy - rm, 2 * rm, 2 * rm);
+    }
+    // les touches du raccourci, qui s'enfoncent en rythme
+    if (!Overlay.Court) touchesA = Math.Max(0f, Math.Min(1f, Math.Min((a - 2900) / 300f, (6100 - a) / 200f)));   // fondu calé sur l'horloge
+    if (touchesA > .02f) {
+      int A = (int)(touchesA * 255);
+      string[] tt = Overlay.Touche.Split('+');
+      bool appui = (a - 2900) % 1100 > 700 && (a - 2900) % 1100 < 900;
+      using (var f = Teinte.Police("Segoe UI Variable Display Semibold", 13.5f * E, FontStyle.Regular))
+      using (var fp = Teinte.Police("Segoe UI Variable Display Semibold", 15f * E, FontStyle.Regular)) {
+        float x = cx + R * 1.55f + (1 - touchesA) * 14 * E, y = cy - 15 * E, h = 30 * E;
+        for (int i = 0; i < tt.Length; i++) {
+          string k = tt[i].Trim(); if (k == "Space") k = "Espace";
+          float w = Math.Max(h, g.MeasureString(k, f).Width + 18 * E);
+          float enf = appui ? 2.5f * E : 0f;
+          var bord = new RectangleF(x, y + 3.5f * E, w, h);
+          using (var p = Teinte.Arrondi(bord, 7 * E)) using (var b = new SolidBrush(Teinte.A(A, Teinte.Sable))) g.FillPath(b, p);
+          var dessus = new RectangleF(x, y + enf, w, h);
+          using (var p = Teinte.Arrondi(dessus, 7 * E)) {
+            using (var b = new SolidBrush(Teinte.A(A, Color.FromArgb(252, 249, 244)))) g.FillPath(b, p);
+            using (var pen = new Pen(Teinte.A(A * (appui ? 255 : 110) / 255, Teinte.Orange), 1.4f * E)) g.DrawPath(pen, p);
+          }
+          var fmt = new StringFormat(); fmt.Alignment = StringAlignment.Center; fmt.LineAlignment = StringAlignment.Center;
+          using (var b = new SolidBrush(Teinte.A(A, Color.FromArgb(38, 33, 29)))) g.DrawString(k, f, b, dessus, fmt);
+          x += w;
+          if (i < tt.Length - 1) {
+            using (var b = new SolidBrush(Teinte.A(A, Teinte.Creme))) g.DrawString("+", fp, b, x + 3 * E, y + 3 * E);
+            x += 20 * E;
+          }
+        }
+      }
+    }
+  }
+  float mainA, touchesA;
 
   void Dessiner(long t) {
     var g = Graphics.FromImage(toile);
@@ -438,7 +570,8 @@ public class Perso : Calque {
     float rf = R * .46f;
     using (var b = new SolidBrush(Teinte.Creme)) g.FillEllipse(b, -rf, -rf, 2 * rf, 2 * rf);
     float lx = tx - px, ly = ty - py, n = (float)Math.Sqrt(lx * lx + ly * ly);
-    if (n < 4 * E) {   // arrivé : il regarde le point visé (en haut à gauche), ou balaie l'écran quand il observe
+    if (Overlay.Intro && n < 30 * E) { lx = (float)Math.Sin(s * .9) * .3f; ly = .15f; n = 1; }   // l'intro : il te regarde
+    else if (n < 4 * E) {   // arrivé : il regarde le point visé (en haut à gauche), ou balaie l'écran quand il observe
       if (type == "voit" || type == "lit") { lx = (float)Math.Sin(s * 1.7); ly = (float)Math.Sin(s * 1.1) * .5f; n = 1; }
       else { lx = -1; ly = -1.1f; n = 1.49f; }
     }
@@ -457,6 +590,7 @@ public class Perso : Calque {
       }
     }
     g.Restore(etat);
+    if (Overlay.Intro) DessinerIntro(g, t, cx, cy, R);
     // « ! » de surprise au moment du clic
     if (type == "clic" && t - tVise < 900) {
       float a = 1f - (t - tVise) / 900f;

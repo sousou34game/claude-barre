@@ -96,6 +96,7 @@ function montrer() {
   win.focus()
   app.focus({ steal: true })
   win.webContents.send('ouvrir')
+  coucou()
   for (const ms of [60, 200, 500]) setTimeout(() => { if (visible && !win.isFocused() && !glisse) { win.focus(); app.focus({ steal: true }) } }, ms)
 }
 
@@ -500,6 +501,7 @@ app.whenReady().then(() => {
       if (m.checked) { majVoix(); serveurQwen(); installerVoixNaturelle() } else { if (qwen) qwen.kill(); majVoix() }
     } },
     { label: 'Nouvelle conversation', click: () => { arreter(); session.id = null } },
+    { label: "Petit Claude à l'ouverture", type: 'checkbox', checked: CONFIG.coucou !== false, click: m => { CONFIG.coucou = m.checked; sauverConfig() } },
     { type: 'separator' },
     { label: 'Quitter', click: () => app.quit() },
   ]))
@@ -507,8 +509,44 @@ app.whenReady().then(() => {
   installation().catch(err => noter('installation : ' + err)).finally(() => { serveurVoix(); serveurQwen() })
   demarrageAuto()
   nettoyerCaptures()
+  preparerPerso().catch(err => noter('personnage : ' + err))
   if (process.argv.includes('--ouvrir')) win.webContents.once('did-finish-load', () => setTimeout(montrer, 300))
 })
+// ───────── à l'ouverture (Ctrl+Espace) : le petit personnage Claude (overlay du plugin pilote) sort de la barre et dit « Hey ! » ─────────
+let persoExe = '', persoVoix = ''
+async function preparerPerso() {
+  const hooks = path.join(app.isPackaged ? process.resourcesPath : DOSSIER, 'plugins', 'pilote', 'hooks')
+  const cs = path.join(hooks, 'overlay.cs')
+  if (!fs.existsSync(cs)) return
+  const st = fs.statSync(cs)
+  const dos = path.join(DONNEES, 'intro')
+  const exe = path.join(dos, `overlay-${st.size}-${Math.round(st.mtimeMs)}.exe`)
+  if (!fs.existsSync(exe)) {
+    fs.mkdirSync(dos, { recursive: true })
+    for (const f of fs.readdirSync(dos)) if (/^overlay-.*\.exe$/.test(f)) try { fs.unlinkSync(path.join(dos, f)) } catch { /* encore ouvert */ }
+    const csc = path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
+    await new Promise((ok, ko) => execFile(csc, ['-nologo', '-optimize', '-platform:x64', '-target:winexe', '-codepage:65001',
+      `-out:${exe}`, '-r:System.Drawing.dll', '-r:System.Windows.Forms.dll', cs], { windowsHide: true, timeout: 120000 },
+      (err, out) => err ? ko(new Error(String(out || err).slice(0, 400))) : ok()))
+  }
+  persoExe = exe; persoVoix = path.join(hooks, 'voix')
+}
+let posLogo = null   // position du logo dans la fenêtre une fois la barre déployée (mesurée une fois)
+function coucou() {
+  if (!persoExe || CONFIG.coucou === false) return
+  const lancer = ([x, y]) => {
+    if (!visible) return
+    const b = win.getBounds()
+    // il sort du logo de la barre (pixels réels de l'écran : l'overlay est DPI-aware)
+    const p = screen.dipToScreenPoint({ x: Math.round(b.x + x), y: Math.round(b.y + y) })
+    spawn(persoExe, ['--coucou', persoVoix, String(p.x), String(p.y)], { detached: true, stdio: 'ignore' }).unref()
+  }
+  if (posLogo) return lancer(posLogo)
+  // première fois : on attend la fin du déploiement de la barre pour mesurer le logo
+  win.webContents.executeJavaScript(`new Promise(ok => setTimeout(() => { const r = document.getElementById('orbe').getBoundingClientRect(); ok([r.left + r.width / 2, r.top]) }, 650))`)
+    .then(pos => { posLogo = pos; lancer(pos) }).catch(err => noter('coucou : ' + err))
+}
+
 // ───────── premier lancement (version installée) : voix + plugins econome et pilote ─────────
 let PYTHON = 'python'
 function lancer(cmd, args, ms = 300000) {
