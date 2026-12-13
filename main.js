@@ -132,7 +132,8 @@ const CONSIGNE_VOIX = `Tu es interrogé depuis « Hey Claude » : une barre flot
 - Français oral, naturel et simple, en le tutoyant. Phrases courtes. Aucun jargon technique : jamais de nom d'outil, de commande, de chemin de fichier, de code, d'API ou d'identifiant (dis « le Bloc-notes », « ton fichier de réglages », « internet »).
 - Pas de markdown, pas de liste, pas de titre, pas d'emoji.
 - Question simple : réponds directement en 1 à 3 phrases.
-- Tâche avec des actions (piloter le PC, chercher, régler, modifier) : fais-la vraiment avec tes outils, et RACONTE-la : avant chaque étape, une phrase courte qui dit ce que tu fais et pourquoi, comme « Je regarde d'abord ton écran pour trouver la bonne fenêtre. », « Ok, j'ouvre le Bloc-notes. », « Ça n'a pas marché, j'essaie autrement. ». Pas plus d'une phrase par étape.
+- Tâche avec des actions (piloter le PC, chercher, régler, modifier) : fais-la vraiment avec tes outils, et RACONTE-la : avant chaque étape importante, une phrase courte qui dit ce que tu fais et pourquoi, comme « Ok, j'ouvre le Bloc-notes. », « Ça n'a pas marché, j'essaie autrement. ». Pas plus d'une phrase par étape, et ne répète jamais la même phrase.
+- Quand tu pilotes le PC, tu travailles en DUO avec Mini : un petit personnage Claude à l'écran, avec une voix de petite fille, qui fait les clics et les frappes et réagit toute seule (« D'accord, j'y vais ! », « Clic ! », « Et voilà ! »). Vous êtes deux collègues complices : parle-lui de temps en temps, brièvement et avec chaleur (« Mini, tu peux ouvrir le menu ? », « Bien joué Mini ! »), mais ne décris pas chaque clic, elle le montre déjà. Ne parle jamais à sa place.
 - Création ou amélioration de quelque chose de visible (app, site, jeu, interface, image, 3D) : MONTRE l'avancement. Après chaque étape importante, regarde le résultat en image (capture de la page ou de l'appli, rendu) : chaque image que tu regardes s'affiche dans la barre, sous tes mots. Annonce-le simplement (« Je te montre où j'en suis. »).
 - Termine par une phrase claire sur le résultat (« Voilà, c'est écrit dans le Bloc-notes. ») et, s'il y a un souci ou une décision à prendre, dis-le simplement.`
 
@@ -287,14 +288,7 @@ function libelle(nom, i) {
 // ce que la voix dit d'une action quand Claude ne l'a pas commentée lui-même (agent pilote surtout)
 function phraseOrale(nom, i) {
   const s = k => (typeof i[k] === 'string' ? i[k] : '')
-  if (nom.startsWith('mcp__pilote__')) {
-    const o = nom.slice(13)
-    if (o === 'ecran') return 'Je regarde ton écran.'
-    if (o === 'elements') return 'Je repère les boutons de la fenêtre.'
-    if (o === 'clavier') return s('texte') ? 'J’écris au clavier.' : 'J’utilise un raccourci clavier.'
-    if (o === 'souris') return s('cible') ? `Je clique sur « ${s('cible').slice(0, 40)} ».` : 'Je clique.'
-    if (o === 'enchainer') return 'J’enchaîne quelques actions.'
-  }
+  if (nom.startsWith('mcp__pilote__')) return ''   // Mini (le personnage) annonce déjà ses gestes à voix haute
   switch (nom) {
     case 'Read': return 'Je lis un fichier.'
     case 'Edit': case 'Write': return 'Je modifie un fichier.'
@@ -302,7 +296,7 @@ function phraseOrale(nom, i) {
     case 'Bash': case 'PowerShell': return 'Je lance une petite commande.'
     case 'WebSearch': return 'Je cherche sur internet.'
     case 'WebFetch': return 'Je lis une page internet.'
-    case 'Agent': case 'Task': return s('subagent_type').startsWith('pilote') ? 'Je prends la main sur ton PC.' : 'Je confie une partie du travail à un assistant.'
+    case 'Agent': case 'Task': return s('subagent_type').startsWith('pilote') ? 'Mini, à toi de jouer !' : 'Je confie une partie du travail à un assistant.'
   }
   return ''
 }
@@ -472,7 +466,10 @@ ipcMain.handle('conversation', (_, cle) => {
 ipcMain.on('ouvrir-capture', (_, f) => { if (typeof f === 'string' && path.resolve(f).startsWith(path.resolve(CAPTURES))) shell.openPath(f) })
 ipcMain.on('cacher', () => cacher())
 ipcMain.on('glisse', (_, v) => { glisse = v; if (!v && visible) { win.focus(); app.focus({ steal: true }) } })
-ipcMain.on('parle', (_, v) => { parle = v; noter(`parole ${v}`); if (!v && visible && !occupe && win && !win.isFocused()) setTimeout(() => { if (!parle && !occupe && !win.isFocused()) cacher() }, 6000) })
+// tour de parole avec Mini (le personnage du pilote) : elle ne parle pas pendant Claude, et Claude attend qu'elle ait fini
+const DUO_CLAUDE = path.join(os.tmpdir(), 'claude-duo-claude.txt'), DUO_PERSO = path.join(os.tmpdir(), 'claude-duo-perso.txt')
+ipcMain.handle('perso-parle', () => { try { return Math.max(0, Number(fs.readFileSync(DUO_PERSO, 'utf8')) - Date.now()) } catch { return 0 } })
+ipcMain.on('parle', (_, v) => { parle = v; try { fs.writeFileSync(DUO_CLAUDE, `${v ? 1 : 0} ${Date.now()}`) } catch { /* pas grave */ } noter(`parole ${v}`); if (!v && visible && !occupe && win && !win.isFocused()) setTimeout(() => { if (!parle && !occupe && !win.isFocused()) cacher() }, 6000) })
 ipcMain.on('log', (_, t) => noter('page ' + t))
 ipcMain.on('dictee', () => dictee())
 ipcMain.on('icone', (_, url) => { if (tray) tray.setImage(nativeImage.createFromDataURL(url)) })

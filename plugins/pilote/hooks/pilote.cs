@@ -66,7 +66,7 @@ public static class Pilote {
     try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; } catch (EntryPointNotFoundException) { }
     SetProcessDPIAware();
   }
-  static bool Urgence() { POINT p; GetCursorPos(out p); return p.X <= 2 && p.Y <= 2; }
+  static bool Urgence() { return false; }   // arrêt : touche Échap (gérée par overlay.exe + register.ts), plus le coin haut-gauche
   static string Titre() { var sb = new StringBuilder(512); GetWindowText(GetForegroundWindow(), sb, 512); return sb.ToString(); }
 
   public static int Main(string[] a) {

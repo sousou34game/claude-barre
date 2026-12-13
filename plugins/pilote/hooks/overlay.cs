@@ -33,6 +33,22 @@ public static class Overlay {
   public static long Fin;
   public static string Etat = "";
   public static string Vise = "", Bulle = "", Sons = "";
+  public static bool PersoVisible; public static long StopA; public static string StopFichier = "";
+  // Échap (vraie touche, pas une touche simulée par le pilote) pendant que le personnage pilote = on arrête
+  delegate IntPtr ProcClavier(int n, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, ProcClavier fn, IntPtr mod, uint tid);
+  [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int n, IntPtr w, IntPtr l);
+  [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string nom);
+  static ProcClavier procClavier; static IntPtr crochet;
+  static IntPtr Clavier(int n, IntPtr w, IntPtr l) {
+    try {
+      if (n >= 0 && ((int)w == 0x100 || (int)w == 0x104) && Marshal.ReadInt32(l) == 0x1B && (Marshal.ReadInt32(l, 8) & 0x10) == 0 && PersoVisible) {
+        StopA = Maintenant();
+        if (StopFichier.Length > 0) File.WriteAllText(StopFichier, StopA.ToString());
+      }
+    } catch { }
+    return CallNextHookEx(crochet, n, w, l);
+  }
   public static bool Intro, Court; public static float BarreX = -1, BarreY = -1; public static string Touche = "Ctrl+Espace";
   public static float E = 1f;   // échelle DPI
   public static List<KeyValuePair<string, string>> Messages = new List<KeyValuePair<string, string>>();
@@ -46,13 +62,16 @@ public static class Overlay {
     if (a.Length < 1) return 1;
     if (a[0] == "--intro" || a[0] == "--coucou") return LancerIntro(a);
     Fichier = a[0];
-    if (a.Length > 1) Sons = a[1];   // dossier des petites répliques vocales du personnage (<clé>-<n>.wav + .txt)
+    if (a.Length > 1) Sons = a[1];
+    try { StopFichier = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(Fichier)), "stop.txt"); } catch { }   // dossier des petites répliques vocales du personnage (<clé>-<n>.wav + .txt)
     try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); } catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
     var verrou = new Mutex(false, "Local\\ClaudePiloteOverlay");
     try { if (!verrou.WaitOne(4000)) return 0; } catch (AbandonedMutexException) { }
     using (var g = Graphics.FromHwnd(IntPtr.Zero)) E = Math.Max(1f, g.DpiX / 96f);
 
     Application.EnableVisualStyles();
+    procClavier = Clavier;
+    crochet = SetWindowsHookEx(13, procClavier, GetModuleHandle(null), 0);   // WH_KEYBOARD_LL
     var perso = new Perso();
     var chat = new Chat();
     var minuterie = new System.Windows.Forms.Timer();
@@ -300,6 +319,7 @@ public class Perso : Calque {
       base.Visible = true;
     } else if (!v && Visible) Visible = false;
     alphaCible = Visible ? 1f : 0f;
+    Overlay.PersoVisible = Visible;
   }
 
   public void Lire() {
@@ -341,18 +361,60 @@ public class Perso : Calque {
   float curseurA;
   long tSon;
   System.Media.SoundPlayer lecteur;
+  // ── duo avec la voix de Claude (Hey Claude) : jamais en même temps, et elle lui répond ──
+  // %TEMP%\claude-duo-claude.txt = « 1 <ms> » quand Claude parle ; elle écrit claude-duo-perso.txt = fin de sa réplique (ms)
+  static readonly string DuoClaude = Path.Combine(Path.GetTempPath(), "claude-duo-claude.txt"), DuoPerso = Path.Combine(Path.GetTempPath(), "claude-duo-perso.txt");
+  bool claudeParle, repondre; long tLuClaude, tClaudeFini, tAttente; string enAttente;
+  readonly Dictionary<string, long> dernierCle = new Dictionary<string, long>();
+  readonly Dictionary<string, string> dernierFichier = new Dictionary<string, string>();
+  void LireClaude(long t) {
+    if (t - tLuClaude < 120) return;
+    tLuClaude = t;
+    bool avant = claudeParle;
+    try {
+      var x = File.Exists(DuoClaude) ? File.ReadAllText(DuoClaude).Trim().Split(' ') : new string[0];
+      long ts = 0;
+      claudeParle = x.Length > 1 && x[0] == "1" && long.TryParse(x[1], out ts) && t - ts < 90000;
+    } catch { }
+    if (avant && !claudeParle) { repondre = true; tClaudeFini = t; }
+  }
+  void Jouer(string w, long t) {
+    if (lecteur != null) lecteur.Stop();
+    lecteur = new System.Media.SoundPlayer(w); lecteur.Play();
+    long duree = 1500;
+    try { using (var fs = File.OpenRead(w)) { var br = new BinaryReader(fs); fs.Position = 28; int oct = br.ReadInt32(); if (oct > 0) duree = (fs.Length - 44) * 1000 / oct; } } catch { }
+    try { File.WriteAllText(DuoPerso, (t + duree + 150).ToString()); } catch { }
+  }
+  static bool EstAction(string c) { return c == "clic" || c == "bouger" || c == "molette" || c == "glisser" || c == "tape" || c == "voit" || c == "zoom" || c == "lit"; }
+  // une variante au hasard (jamais la même deux fois de suite) ; la voix est rationnée pour ne pas radoter :
+  // une même sorte d'action n'est dite qu'une fois toutes les 20 s (45 s pour regarder / lire), 5 s mini entre deux
   string Replique(string cle, string defaut) {
     try {
+      long t = Overlay.Maintenant();
+      LireClaude(t);
+      long dc;
+      if (EstAction(cle)) {
+        // le duo : juste après une phrase de Claude, sa première action est une réponse (« D'accord, j'y vais ! »)
+        dernierCle.TryGetValue("ok", out dc);
+        if (repondre && t - tClaudeFini < 10000 && t - dc > 12000) cle = "ok";
+        repondre = false;
+      }
       if (Overlay.Sons.Length == 0 || !Directory.Exists(Overlay.Sons)) return defaut;
       var f = Directory.GetFiles(Overlay.Sons, cle + "-*.wav");
       if (f.Length == 0) return defaut;
-      string w = f[hasard.Next(f.Length)], txt = Path.ChangeExtension(w, ".txt");
+      string avant; dernierFichier.TryGetValue(cle, out avant);
+      string w = f[hasard.Next(f.Length)];
+      if (f.Length > 1 && w == avant) w = f[(Array.IndexOf(f, w) + 1 + hasard.Next(f.Length - 1)) % f.Length];
+      dernierFichier[cle] = w;
+      string txt = Path.ChangeExtension(w, ".txt");
       string dit = File.Exists(txt) ? File.ReadAllText(txt, Encoding.UTF8).Trim() : defaut;
-      long t = Overlay.Maintenant();
-      if (t - tSon > 1300) {
-        tSon = t;
-        if (lecteur != null) lecteur.Stop();
-        lecteur = new System.Media.SoundPlayer(w); lecteur.Play();
+      dernierCle.TryGetValue(cle, out dc);
+      long calme = cle == "voit" || cle == "lit" || cle == "zoom" ? 45000 : 20000;
+      bool parler = EstAction(cle) ? t - dc > calme && t - tSon > 5000 : t - tSon > 1300;
+      if (parler) {
+        dernierCle[cle] = t; tSon = t;
+        if (claudeParle) { enAttente = w; tAttente = t; }   // Claude parle : elle attend son tour
+        else Jouer(w, t);
       }
       return dit;
     } catch { return defaut; }
@@ -360,7 +422,7 @@ public class Perso : Calque {
 
   string Dire(long t) {
     if (Overlay.Intro) return texteIntro;
-    if (t - tApparu < 2600) return (salut.Length > 0 ? salut : "Je prends la main !") + " · souris en haut à gauche = stop";
+    if (t - tApparu < 2600) return salut.Length > 0 ? salut : "Je prends la main !";
     if (texteBulle.Length > 0 && t - tBulle < 4500 && tBulle >= tVise - 400) return texteBulle;
     long a = t - tVise;
     if (a < 3500 && phrase.Length > 0) return phrase;
@@ -384,6 +446,10 @@ public class Perso : Calque {
   public bool Pas() {
     long t = Overlay.Maintenant();
     if (Overlay.Intro) { if (!PasIntro(t)) return false; }
+    // sa réplique attendait que Claude finisse sa phrase
+    LireClaude(t);
+    if (enAttente != null && !claudeParle) { if (t - tAttente < 4000) Jouer(enAttente, t); enAttente = null; }
+    if (Overlay.StopA > stopVu) { stopVu = Overlay.StopA; if (Visible) { phrase = Replique("stop", "D'accord, j'arrête !"); tVise = t; type = "stop"; } }
     if (!Visible && alpha <= 0.01f) { if (base.Visible) base.Visible = false; return true; }
     float dt = 1f / 60f;
     alpha += (alphaCible - alpha) * .12f;
@@ -405,6 +471,7 @@ public class Perso : Calque {
   }
 
   // ───── intro (Hey Claude au démarrage) ─────
+  long stopVu;
   long tIntro; int etapeIntro = -1; string texteIntro = "";
   float baseX, baseY;
   public void DemarrerIntro() {
@@ -690,7 +757,7 @@ public class Cadre {
 
   static Couche FairePastille(Rectangle ecran) {
     float E = Overlay.E;
-    string titre = "Claude pilote le PC", aide = "souris en haut à gauche = stop";
+    string titre = "Claude pilote le PC", aide = "Échap = stop";
     using (var fT = Teinte.Police("Segoe UI Variable Text Semibold", 14f * E, FontStyle.Regular))
     using (var fA = Teinte.Police("Segoe UI Variable Text", 12.5f * E, FontStyle.Regular)) {
       SizeF sT, sA;

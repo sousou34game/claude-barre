@@ -5,7 +5,7 @@ import type { Register, EngineInterface } from 'claude-code'
 //            2) liste d'éléments filtrée en texte  3) image seulement si besoin (1024 px, zoom par zone)
 //            4) agent Sonnet « pilote:pilote » : la boucle et ses images restent hors de la conversation principale
 //            5) pilote.exe compilé (≈0,3 s par action, pas de PowerShell)
-// Arrêt d'urgence : souris dans le coin haut-gauche de l'écran, ou /pilote off.
+// Arrêt : touche Échap pendant qu'il agit (arrête la tâche en cours), ou /pilote off.
 
 type $ = EngineInterface
 type Carte = { ox: number; oy: number; echelle: number; iw: number; ih: number }
@@ -26,6 +26,7 @@ const P = {
   n: 0,
   // overlay : cadre jaune + chat transparent
   overlayExe: '',
+  debutTour: 0,   // début du tour principal : un Échap plus récent arrête les actions de ce tour
   overlay: '',
   avecChat: true,
   avecCadre: true,
@@ -241,8 +242,15 @@ function arreter($: $, pourquoi: string) {
   $.ui.toast(`pilote arrêté : ${pourquoi}. /pilote on pour reprendre.`)
 }
 
+// Échap pendant qu'il agit : overlay.exe écrit l'heure dans stop.txt (vraie touche seulement, pas celles du pilote)
+async function stoppeParEchap($: $) {
+  if (!P.overlay) return false
+  try { const ts = Number(String(await $.fs.read(P.overlay.replace(/overlay\.txt$/, 'stop.txt'))).trim()); return ts > P.debutTour } catch { return false }
+}
+
 async function agir($: $, args: (string | number)[]) {
   if (!P.actif) throw new Error('pilote est arrêté par l’utilisateur (/pilote on pour reprendre). N’agis plus, préviens-le.')
+  if (await stoppeParEchap($)) throw new Error('L’utilisateur a appuyé sur Échap : il veut que tu ARRÊTES. N’agis plus, dis-lui juste en une phrase que tu as arrêté.')
   const r = await exe($, args)
   if (r.urgence && r.ok === false) { arreter($, 'souris dans le coin haut-gauche'); throw new Error('ARRÊT D’URGENCE demandé par l’utilisateur. N’agis plus, préviens-le.') }
   if (!r.ok) throw new Error(r.erreur ?? 'action impossible')
@@ -511,7 +519,7 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     const r = await next(e)
     if (e.agentId) { P.agents.add(e.agentId); if (!P.agentsDepuis.has(e.agentId)) P.agentsDepuis.set(e.agentId, await $.clock.now()) }
-    else { P.etat = 'réfléchit…'; P.tourPrincipal = true }
+    else { P.etat = 'réfléchit…'; P.tourPrincipal = true; P.debutTour = await $.clock.now() }
     ecrireOverlay($)
     return r
   })
@@ -546,7 +554,7 @@ export const register: Register = on => {
       await $.store.set(m[1]!, oui)
       await ecrireMaintenant($)
     }
-    return { text: `pilote ${P.actif ? 'actif' : 'arrêté'} · chat ${P.avecChat ? 'affiché' : 'masqué'} · cadre jaune ${P.avecCadre ? 'activé' : 'désactivé'}. Arrêt d'urgence : souris dans le coin haut-gauche.`, isTextDisplayOnly: true as const }
+    return { text: `pilote ${P.actif ? 'actif' : 'arrêté'} · chat ${P.avecChat ? 'affiché' : 'masqué'} · cadre jaune ${P.avecCadre ? 'activé' : 'désactivé'}. Arrêt : touche Échap pendant qu'il agit.`, isTextDisplayOnly: true as const }
   })
 
   on('tool.call', { tool: 'mcp__pilote__ecran' }, async ($, e) => {

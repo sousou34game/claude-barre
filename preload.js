@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('barre', {
   nouvelle: () => ipcRenderer.send('nouvelle'),
   cacher: () => ipcRenderer.send('cacher'),
   parle: v => ipcRenderer.send('parle', v),
+  persoParle: () => ipcRenderer.invoke('perso-parle'),
   dictee: () => ipcRenderer.send('dictee'),
   icone: url => ipcRenderer.send('icone', url),
   voix: t => ipcRenderer.invoke('voix', t),

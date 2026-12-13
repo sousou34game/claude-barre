@@ -407,6 +407,9 @@ const VOIX = (() => {
         const { audio, plage } = file.shift()
         const b64 = await audio
         if (g !== generation) break
+        // Mini (le personnage du pilote) parle : on attend la fin de sa réplique, jamais les deux en même temps
+        for (let n = 0; n < 40 && g === generation; n++) { let reste = 0; try { reste = await B.persoParle() } catch { /* */ } if (reste <= 0) break; await new Promise(r => setTimeout(r, Math.min(reste, 100))) }
+        if (g !== generation) break
         if (b64 && b64.flux) { // voix naturelle : morceaux joués dès qu'ils arrivent
           await jouerFlux(b64.flux, plage, g)
           if (plage && g === generation) finirFondu(plage)
