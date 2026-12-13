@@ -558,7 +558,21 @@ async function installation() {
   }
   installerVoixNaturelle()
   // 2) plugins econome + pilote (livrés avec l'app), seulement s'ils ne sont pas déjà là
-  if (!app.isPackaged || CONFIG.pluginsInstalles) return
+  if (!app.isPackaged) return
+  // nouvelle version de l'app : les plugins livrés sont plus récents → mise à jour de ceux déjà installés
+  if (CONFIG.pluginsInstalles && CONFIG.pluginsVersion !== app.getVersion()) {
+    const claude = cheminClaude()
+    fs.cpSync(path.join(process.resourcesPath, 'plugins'), path.join(DONNEES, 'plugins'), { recursive: true, force: true })
+    const m = await lancer(claude, ['plugin', 'marketplace', 'update', 'claude-barre'], 120000)
+    noter('marketplace mise à jour : ' + (m.ok ? 'ok' : m.err.slice(0, 200)))
+    for (const n of ['econome', 'pilote']) {
+      const r = await lancer(claude, ['plugin', 'update', `${n}@claude-barre`], 180000)
+      noter(`plugin ${n} : ` + (r.ok ? 'mis à jour' : r.err.slice(0, 200)))
+    }
+    CONFIG.pluginsVersion = app.getVersion(); sauverConfig()
+    return
+  }
+  if (CONFIG.pluginsInstalles) return
   const claude = cheminClaude()
   const liste = await lancer(claude, ['plugin', 'list', '--json'], 60000)
   if (!liste.ok) { noter('plugins : Claude Code introuvable (' + liste.err.slice(0, 200) + ')'); return }
@@ -575,7 +589,7 @@ async function installation() {
       noter(`plugin ${n} : ` + (r.ok ? 'installé' : r.err.slice(0, 300)))
     }
   }
-  CONFIG.pluginsInstalles = true; sauverConfig()
+  CONFIG.pluginsInstalles = true; CONFIG.pluginsVersion = app.getVersion(); sauverConfig()
 }
 
 app.on('second-instance', () => montrer())
