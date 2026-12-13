@@ -53,7 +53,7 @@
     animation: apparait .55s var(--doux-sortie) both; transition: transform .2s var(--doux-sortie), border-color .2s, height .45s var(--doux-sortie);
   }
   .captures img { height: 58px; width: 96px; }
-  .captures img.grande { order: 1; width: 100%; height: auto; max-height: 250px; object-fit: contain; background: rgba(0,0,0,.35); }
+  .captures img.grande { order: -1; width: 100%; height: auto; max-height: 250px; object-fit: contain; background: rgba(0,0,0,.35); }
   #fil .captures img { height: 50px; width: 84px; }
   .captures img:hover { transform: translateY(-2px); border-color: rgba(217,119,87,.7); }
   @keyframes apparait { from { opacity: 0; transform: translateY(10px) scale(.96); filter: blur(6px); } }
@@ -496,7 +496,7 @@ function echangeEl(q, r, caps) {
   const d = document.createElement('div'); d.className = 'echange'
   const qe = document.createElement('div'); qe.className = 'q'; qe.textContent = q; d.appendChild(qe)
   if (r) { const re = document.createElement('div'); re.className = 'r'; re.innerHTML = rendu(r); d.appendChild(re) }
-  if (caps && caps.length) { const ce = document.createElement('div'); ce.className = 'captures'; caps.forEach(c => ce.appendChild(vignetteEl(c))); d.appendChild(ce) }
+  if (caps && caps.length) { const ce = document.createElement('div'); ce.className = 'captures'; caps.forEach(c => ce.prepend(vignetteEl(c))); d.appendChild(ce) }
   return d
 }
 // l'échange en cours rejoint le fil (au-dessus) quand une nouvelle demande part
@@ -542,7 +542,7 @@ B.sur('claude', m => {
     case 'image':
       capturesActuelles.push(m)
       capEl.querySelectorAll('img.grande').forEach(x => x.classList.remove('grande'))
-      { const i = vignetteEl(m); i.classList.add('grande'); capEl.appendChild(i) }
+      { const i = vignetteEl(m); i.classList.add('grande'); capEl.prepend(i) }   // la plus récente à gauche
       montrerReponse(); suivreBas(true); break
     case 'debut':
       if (m.nouvelle) fil.textContent = ''
