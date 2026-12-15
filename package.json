@@ -1,6 +1,6 @@
 {
   "name": "claude-barre",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "private": true,
   "main": "main.js",
   "scripts": {
@@ -11,7 +11,7 @@
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0"
   },
-  "description": "Hey Claude : Claude Code au clavier et à la voix (voix naturelles locales), avec les plugins econome et pilote",
+  "description": "Hey Claude : Claude Code au clavier et à la voix , avec les plugins econome et pilote",
   "author": "claude-barre",
   "build": {
     "appId": "claude.barre",
@@ -21,8 +21,8 @@
       "preload.js",
       "index.html",
       "voix.py",
-      "voix_qwen.py",
-      "build/icon.png"
+      "build/icon.png",
+      "distant.js"
     ],
     "asarUnpack": [
       "*.py",
@@ -37,10 +37,6 @@
           "**/.claude-plugin/**",
           ".claude-plugin/**"
         ]
-      },
-      {
-        "from": "voix-ref",
-        "to": "voix-ref"
       }
     ],
     "win": {

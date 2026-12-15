@@ -133,8 +133,9 @@ const CONSIGNE_VOIX = `Tu es interrogé depuis « Hey Claude » : une barre flot
 - Pas de markdown, pas de liste, pas de titre, pas d'emoji.
 - Question simple : réponds directement en 1 à 3 phrases.
 - Tâche avec des actions (piloter le PC, chercher, régler, modifier) : fais-la vraiment avec tes outils, et RACONTE-la : avant chaque étape importante, une phrase courte qui dit ce que tu fais et pourquoi, comme « Ok, j'ouvre le Bloc-notes. », « Ça n'a pas marché, j'essaie autrement. ». Pas plus d'une phrase par étape, et ne répète jamais la même phrase.
-- Quand tu pilotes le PC, tu travailles en DUO avec Mini : un petit personnage Claude à l'écran, avec une voix de petite fille, qui fait les clics et les frappes et réagit toute seule (« D'accord, j'y vais ! », « Clic ! », « Et voilà ! »). Vous êtes deux collègues complices : parle-lui de temps en temps, brièvement et avec chaleur (« Mini, tu peux ouvrir le menu ? », « Bien joué Mini ! »), mais ne décris pas chaque clic, elle le montre déjà. Ne parle jamais à sa place.
+- Quand tu pilotes le PC, tu travailles en DUO avec Mini : un petit personnage Claude à l'écran, avec une voix de petite fille, qui fait les clics et les frappes et dit à voix haute ce qu'elle fait avec les vrais mots (« Je clique sur Paramètres », « J'écris bonjour »). Vous êtes deux collègues complices : parle-lui de temps en temps, brièvement et avec chaleur (« Mini, tu peux ouvrir le menu ? », « Bien joué Mini ! »), mais ne décris pas chaque clic, elle le montre déjà. Ne parle jamais à sa place.
 - Création ou amélioration de quelque chose de visible (app, site, jeu, interface, image, 3D) : MONTRE l'avancement. Après chaque étape importante, regarde le résultat en image (capture de la page ou de l'appli, rendu) : chaque image que tu regardes s'affiche dans la barre, sous tes mots. Annonce-le simplement (« Je te montre où j'en suis. »).
+- TESTE TOUJOURS toi-même ce que tu crées ou modifies avant de dire que c'est fini ; ne demande jamais à l'utilisateur de tester à ta place et ne dis jamais « je n'ai pas pu tester » sans avoir tout essayé. Page ou jeu web : lance d'abord le script de vérification de l'atelier (erreurs, débordements, FPS), corrige, recommence. Jeu ou appli interactive : joue-le vraiment. Si le jeu demande de garder des touches appuyées ou des réflexes (conduite, plateforme), écris un petit script qui le pilote dans un navigateur invisible : touches enfoncées pendant une durée, lecture de l'état du jeu (position, score, niveau réussi ou non), et vérifie que chaque niveau est faisable, ni impossible ni trop facile ; au besoin ajoute au jeu un accès discret à son état pour ce test. Appli de bureau : utilise le pilote et regarde le résultat. Dis ensuite simplement ce que tu as testé et ce que ça a donné.
 - Termine par une phrase claire sur le résultat (« Voilà, c'est écrit dans le Bloc-notes. ») et, s'il y a un souci ou une décision à prendre, dis-le simplement.`
 
 let session = { id: null, derniere: 0, conv: null }   // conv = clé de la conversation dans l'historique
@@ -356,7 +357,8 @@ function arreter() {
   lancerMoteur(session.id)
 }
 
-function envoyer(m) { if (win && !win.isDestroyed()) win.webContents.send('claude', m) }
+let distant = null
+function envoyer(m) { if (win && !win.isDestroyed()) win.webContents.send('claude', m); if (distant) distant.diffuser(m) }
 
 // ───────── voix (edge-tts, serveur python persistant) ─────────
 let tts = null, ttsN = 0
@@ -385,71 +387,18 @@ const VOIX_EDGE = [
   { id: 'fr-FR-DeniseNeural', nom: 'Denise', desc: 'Femme · claire, classique' },
   { id: 'fr-FR-HenriNeural', nom: 'Henri', desc: 'Homme · grave, classique' },
 ]
-// voix naturelles locales (Qwen3-TTS sur la carte graphique) si l'environnement est installé
-const QWEN_DIR = path.join(os.homedir(), 'claude-barre-voix')
-const QWEN_PY = path.join(QWEN_DIR, 'venv', 'Scripts', 'python.exe')
-const QWEN_VOIX = path.join(QWEN_DIR, 'voix')
-const qwenInstalle = () => fs.existsSync(QWEN_PY) && fs.existsSync(QWEN_VOIX)
-const VOIX_QWEN_TOUTES = [
-  { id: 'qwen:malik', nom: 'Malik', desc: 'Homme · dynamique, décontracté', repli: 'fr-FR-RemyMultilingualNeural' },
-  { id: 'qwen:hugo', nom: 'Hugo', desc: 'Homme · chaleureux, détendu', repli: 'fr-FR-RemyMultilingualNeural' },
-  { id: 'qwen:antoine', nom: 'Antoine', desc: 'Homme · grave, posé', repli: 'fr-FR-HenriNeural' },
-  { id: 'qwen:lea', nom: 'Léa', desc: 'Femme · douce, souriante', repli: 'fr-FR-VivienneMultilingualNeural' },
-  { id: 'qwen:camille', nom: 'Camille', desc: 'Femme · claire, assurée', repli: 'fr-FR-VivienneMultilingualNeural' },
-  { id: 'qwen:jade', nom: 'Jade', desc: 'Femme · pétillante', repli: 'fr-FR-DeniseNeural' },
-]
-const VOIX = []
-// liste des voix : naturelles (si installées et activées) puis edge ; Malik par défaut dès que les voix naturelles arrivent
-function majVoix() {
-  const q = qwenInstalle() && CONFIG.voixNaturelle !== false
-    ? VOIX_QWEN_TOUTES.filter(v => fs.existsSync(path.join(QWEN_VOIX, v.id.slice(5) + '.wav'))) : []
-  VOIX.splice(0, VOIX.length, ...q, ...VOIX_EDGE)
-  if (q.length && !CONFIG.voixQwenDefaut) { CONFIG.voixQwenDefaut = true; CONFIG.voix = q[0].id; sauverConfig() }
-  if (!VOIX.some(v => v.id === CONFIG.voix) && !(CONFIG.voix || '').startsWith('qwen:')) { CONFIG.voix = VOIX[0].id; sauverConfig() }
-}
-majVoix()
-
-let qwen = null, qwenPret = false
-const QWEN_ANNULE = path.join(os.tmpdir(), 'claude-barre-voix', `annule-${process.pid}.txt`)
-// voix coupée : le serveur saute les phrases déjà demandées (id < prochain id)
-function annulerVoix() { try { fs.mkdirSync(path.dirname(QWEN_ANNULE), { recursive: true }); fs.writeFileSync(QWEN_ANNULE, String(ttsN + 1)) } catch { /* rien */ } }
-function serveurQwen() {
-  if (qwen || !qwenInstalle() || CONFIG.voixNaturelle === false) return qwen
-  qwenPret = false
-  qwen = spawn(QWEN_PY, [path.join(HORS_ASAR, 'voix_qwen.py'), QWEN_VOIX, QWEN_ANNULE], { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } })
-  let erreurs = ''
-  qwen.stderr.on('data', d => { erreurs = (erreurs + d).slice(-600) })
-  readline.createInterface({ input: qwen.stdout }).on('line', l => {
-    try {
-      const r = JSON.parse(l)
-      if (r.pret) { qwenPret = true; noter('voix Qwen prête'); if (win && !win.isDestroyed()) win.webContents.send('voix-pret'); return }
-      if (r.morceau) {
-        const b = fs.readFileSync(r.morceau); fs.unlink(r.morceau, () => {})
-        if (win && !win.isDestroyed()) win.webContents.send('voix-morceau', { id: r.id, b64: b.toString('base64') })
-      } else if (win && !win.isDestroyed()) {
-        if (r.erreur) noter(`voix #${r.id} ERREUR ${r.erreur}`)
-        win.webContents.send('voix-morceau', { id: r.id, fin: true })
-      }
-    } catch { /* ligne illisible */ }
-  })
-  qwen.on('close', c => { noter('voix Qwen arrêtée ' + c + (c ? ' : ' + erreurs.replace(/\s+/g, ' ').slice(-300) : '')); qwen = null; qwenPret = false })
-  return qwen
-}
+// voix : edge-tts seulement (les voix locales Qwen ont été retirées : trop lourdes pour un outil d'appoint)
+const VOIX = [...VOIX_EDGE]
+if (!VOIX.some(v => v.id === CONFIG.voix)) { CONFIG.voix = VOIX[0].id; sauverConfig() }
+const qwenPret = false
+function annulerVoix() { /* rien à annuler côté serveur edge */ }
 function sauverConfig() { try { fs.writeFileSync(path.join(DONNEES, 'config.json'), JSON.stringify(CONFIG, null, 2)) } catch { /* rien */ } }
 
 function parler(texte, voix = CONFIG.voix) {
   return new Promise(ok => {
     const id = ++ttsN
     ttsAttente.set(id, { ok }); noter('dire : ' + texte.slice(0, 140))
-    const q = voix.startsWith('qwen:') && serveurQwen()
-    if (q && qwenPret) {  // flux : la page reçoit les morceaux par « voix-morceau »
-      ttsAttente.delete(id)
-      q.stdin.write(JSON.stringify({ id, texte, voix: voix.slice(5) }) + '\n')
-      return ok({ flux: id })
-    } else {  // modèle encore en chargement (ou absent) : voix edge proche en attendant
-      const v = VOIX_QWEN_TOUTES.find(x => x.id === voix) || VOIX.find(x => x.id === voix)
-      serveurVoix().stdin.write(JSON.stringify({ id, texte, voix: v && v.repli ? v.repli : voix, debit: CONFIG.debitVoix }) + '\n')
-    }
+    serveurVoix().stdin.write(JSON.stringify({ id, texte, voix, debit: CONFIG.debitVoix }) + '\n')
     setTimeout(() => { if (ttsAttente.has(id)) { ttsAttente.delete(id); ok(null) } }, 20000)
   })
 }
@@ -533,6 +482,12 @@ ipcMain.on('voix-active', (_, v) => { CONFIG.voixActive = v; sauverConfig() })
 let raccourciActif = ''
 app.whenReady().then(() => {
   creerFenetre()
+  try {
+    distant = require('./distant').demarrer({ dossier: DOSSIER, donnees: DONNEES, config: CONFIG, sauverConfig, noter,
+      surQuitter: f => app.on('will-quit', f),
+      demander: t => { if (occupe) arreter(); demander(t) }, arreter: () => { arreter(); envoyer({ k: 'fin', arrete: true }) },
+      nouvelle: () => { arreter(); session.id = null; session.conv = null; prechauffer() } })
+  } catch (e) { noter('distant : ' + e) }
   lancerMoteur(null)   // Claude déjà prêt pour la 1re demande
   for (const r of [CONFIG.raccourci, CONFIG.raccourciSecours]) {
     try { if (globalShortcut.register(r, basculer)) { raccourciActif = r; break } } catch { /* raccourci invalide */ }
@@ -543,19 +498,16 @@ app.whenReady().then(() => {
     ...(majPrete ? [{ label: `✨ Installer la nouvelle version (${majPrete.v})`, click: installerMaj }, { type: 'separator' }] : []),
     { label: `Ouvrir (${raccourciActif.replace('Control', 'Ctrl').replace('Space', 'Espace')})`, click: montrer },
     { label: 'Choisir la voix…', click: () => { montrer(); setTimeout(() => win.webContents.send('panneau-voix'), 350) } },
-    { label: 'Voix naturelle (carte graphique)', type: 'checkbox', checked: CONFIG.voixNaturelle !== false, click: m => {
-      CONFIG.voixNaturelle = m.checked; sauverConfig()
-      if (m.checked) { majVoix(); serveurQwen(); installerVoixNaturelle() } else { if (qwen) qwen.kill(); majVoix() }
-    } },
     { label: 'Nouvelle conversation', click: () => { arreter(); session.id = null; session.conv = null; prechauffer() } },
     { label: "Petit Claude à l'ouverture", type: 'checkbox', checked: CONFIG.coucou !== false, click: m => { CONFIG.coucou = m.checked; sauverConfig() } },
     { type: 'separator' },
+    { label: 'Copier le lien du téléphone', click: () => { const { clipboard } = require('electron'); clipboard.writeText(distant.lien()) } },
     { label: 'Quitter', click: () => app.quit() },
   ]))
   construireMenu()
   setTimeout(verifierMaj, 30000); setInterval(verifierMaj, 6 * 3600 * 1000)
   tray.on('click', montrer)
-  installation().catch(err => noter('installation : ' + err)).finally(() => { serveurVoix(); serveurQwen() })
+  installation().catch(err => noter('installation : ' + err)).finally(() => { serveurVoix() })
   demarrageAuto()
   nettoyerCaptures()
   preparerPerso().catch(err => noter('personnage : ' + err))
@@ -640,36 +592,6 @@ let PYTHON = 'python'
 function lancer(cmd, args, ms = 300000) {
   return new Promise(ok => execFile(cmd, args, { windowsHide: true, timeout: ms, maxBuffer: 1 << 24 }, (err, out, errs) => ok({ ok: !err, out: String(out || ''), err: String(errs || err || '') })))
 }
-// voix naturelles locales : venv Python + Qwen3-TTS accéléré, seulement avec une carte NVIDIA (en fond, ~4 Go)
-let installationVoix = false
-async function installerVoixNaturelle() {
-  if (installationVoix || CONFIG.voixNaturelle === false) return
-  // extraits de référence des voix livrés avec l'app
-  const refs = app.isPackaged ? path.join(process.resourcesPath, 'voix-ref') : path.join(DOSSIER, 'voix-ref')
-  if (fs.existsSync(refs)) for (const f of fs.readdirSync(refs)) {
-    const cible = path.join(QWEN_VOIX, f)
-    if (!fs.existsSync(cible)) { fs.mkdirSync(QWEN_VOIX, { recursive: true }); fs.copyFileSync(path.join(refs, f), cible) }
-  }
-  if (fs.existsSync(QWEN_PY) && (await lancer(QWEN_PY, ['-c', 'import faster_qwen3_tts, soundfile'], 120000)).ok) { majVoix(); return }
-  if (!(await lancer('nvidia-smi', ['-L'], 20000)).ok) { noter('voix naturelle : pas de carte NVIDIA, on garde edge'); return }
-  installationVoix = true
-  noter('voix naturelle : installation (torch + Qwen3-TTS, plusieurs minutes)')
-  const etapes = [
-    [PYTHON, ['-m', 'venv', path.join(QWEN_DIR, 'venv')]],
-    [QWEN_PY, ['-m', 'pip', 'install', '--quiet', '--upgrade', 'pip']],
-    [QWEN_PY, ['-m', 'pip', 'install', '--quiet', 'torch', '--index-url', 'https://download.pytorch.org/whl/cu128']],
-    [QWEN_PY, ['-m', 'pip', 'install', '--quiet', 'faster-qwen3-tts', 'soundfile', 'transformers==5.15.1']],
-  ]
-  for (const [cmd, args] of etapes) {
-    if (args[1] === 'venv' && fs.existsSync(QWEN_PY)) continue
-    const r = await lancer(cmd, args, 3600000)
-    if (!r.ok) { noter('voix naturelle : échec ' + args.slice(0, 4).join(' ') + ' : ' + r.err.slice(-300)); installationVoix = false; return }
-  }
-  installationVoix = false
-  noter('voix naturelle installée (le modèle se télécharge au premier chargement)')
-  majVoix(); serveurQwen()
-}
-
 async function installation() {
   // 1) Python + edge-tts pour la voix
   for (const py of ['python', 'py']) {
@@ -682,7 +604,6 @@ async function installation() {
     noter(r.ok ? 'edge-tts installé' : 'edge-tts : échec ' + r.err.slice(0, 300))
     if (tts) { tts.kill(); tts = null }
   }
-  installerVoixNaturelle()
   // 2) plugins econome + pilote (livrés avec l'app), seulement s'ils ne sont pas déjà là
   if (!app.isPackaged) return
   // nouvelle version de l'app : les plugins livrés sont plus récents → mise à jour de ceux déjà installés
