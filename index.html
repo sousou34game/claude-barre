@@ -642,7 +642,9 @@ function archiver() {
 }
 function viderFil() { fil.textContent = ''; capEl.textContent = ''; fichiersEl.textContent = ''; fichiersActuels = []; questionActuelle = ''; capturesActuelles = [] }
 // découpe en phrases ce qui est arrivé et pas encore dit (rien après un bloc de code ouvert)
+let tourMobile = false
 function parlerLaSuite(tout) {
+  if (tourMobile) { ditJusqua = brut.length; toutMontrer(); return }
   let lisible = brut
   const ouvertures = (lisible.match(/```/g) || []).length
   if (ouvertures % 2) lisible = lisible.slice(0, lisible.lastIndexOf('```'))
@@ -800,6 +802,9 @@ B.sur('claude', m => {
       { const i = vignetteEl(m); i.classList.add('grande'); capEl.prepend(i) }   // la plus récente à gauche
       montrerReponse(); suivreBas(true); break
     case 'debut':
+      // demande venue du téléphone : la barre la montre (et la garde dans l'historique) sans parler sur le PC
+      tourMobile = !!m.mobile
+      if (m.mobile) { VOIX.stop(); archiver(); brut = ''; ditJusqua = 0; montre = 0; quand = []; questionActuelle = '📱 ' + m.q; $('#question').textContent = questionActuelle; afficher() }
       if (m.nouvelle) fil.textContent = ''
       if (m.modele) $('#modele').textContent = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus' }[m.modele] || m.modele
       occupe = true; commente = false; derniereAnnonce = 0; corps.classList.add('occupe'); LOGO.etat('reflexion'); activite('Claude réfléchit…'); penseeEl = null; break
@@ -816,7 +821,7 @@ B.sur('claude', m => {
       ligneJournal('outil', m.t); penseeEl = null; activite(m.t)
       clearTimeout(minuteurParole); parlerLaSuite('pause')
       // action non commentée par Claude : une phrase simple, pas plus d'une toutes les 7 s, jamais par-dessus la voix
-      if (m.dire && !commente && !VOIX.enCours() && Date.now() - derniereAnnonce > 7000) { VOIX.dire(m.dire); derniereAnnonce = Date.now() }
+      if (m.dire && !tourMobile && !commente && !VOIX.enCours() && Date.now() - derniereAnnonce > 7000) { VOIX.dire(m.dire); derniereAnnonce = Date.now() }
       commente = false; break
     case 'file': break
     case 'fichier': ajouterFichierTour(m.chemin, m.cree); break
@@ -862,7 +867,7 @@ $('#barre').addEventListener('submit', e => {
     ouvrirHisto(false)
   }
   VOIX.stop()
-  archiver()
+  archiver(); tourMobile = false
   brut = ''; ditJusqua = 0; montre = 0; quand = []; afficher()
   questionActuelle = t; $('#question').textContent = t
   SONS.envoyer()

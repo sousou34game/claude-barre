@@ -243,7 +243,7 @@ function majUsage(rl) {
   usage = { cinq: lire(w.five_hour, usage.cinq), semaine: lire(w.seven_day, usage.semaine), maj: Date.now() }
   envoyerUsage()
 }
-function envoyerUsage() { if (win && !win.isDestroyed()) win.webContents.send('usage', { ...usage, contexte: contexteTokens }) }
+function envoyerUsage() { if (win && !win.isDestroyed()) win.webContents.send('usage', { ...usage, contexte: contexteTokens }); if (distant) distant.diffuser({ k: 'usage', ...usage, contexte: contexteTokens }) }
 async function lireUsageCompte() {
   if (Date.now() - usage.maj < 3 * 60000) return envoyerUsage()
   try {
@@ -343,7 +343,7 @@ function demander(entree) {
   if (modele !== m.modele) { m.modele = modele; m.p.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'm' + maintenant, request: { subtype: 'set_model', model: modele } }) + '\n') }
   noter(`demande (${modele}) : ${question.slice(0, 80)}`)
   occupe = true; m.enCours = true; finRecue = false; m.envoyes = 1; m.consommes = 0
-  envoyer({ k: 'debut', nouvelle: !session.id, modele })
+  envoyer(d.mobile ? { k: 'debut', nouvelle: !session.id, modele, mobile: true, q: question } : { k: 'debut', nouvelle: !session.id, modele })
   m.p.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: texte } }) + '\n')
 }
 function finTour(m, code) {
@@ -601,12 +601,13 @@ ipcMain.handle('historique', () => ({
   demandes: histo.demandes,
   active: session.conv,
 }))
-ipcMain.handle('conversation', (_, cle) => {
+function reprendreConversation(cle, maxCaptures = 30) {
   const c = histo.conversations.find(x => x.cle === cle)
   if (!c) return null
   arreter(); session.conv = c.cle; session.id = c.reprise || c.cle; session.derniere = Date.now(); prechauffer()
-  return { titre: c.titre, echanges: c.echanges.map(e => ({ q: e.q, r: e.r, fichiers: e.fichiers || [], captures: e.captures.filter(f => fs.existsSync(f)).map(f => { try { return { src: vignette(nativeImage.createFromPath(f)), fichier: f } } catch { return null } }).filter(Boolean) })) }
-})
+  return { titre: c.titre, echanges: c.echanges.map(e => ({ q: e.q, r: e.r, fichiers: e.fichiers || [], captures: e.captures.filter(f => fs.existsSync(f)).slice(-maxCaptures).map(f => { try { return { src: vignette(nativeImage.createFromPath(f)), fichier: f } } catch { return null } }).filter(Boolean) })) }
+}
+ipcMain.handle('conversation', (_, cle) => reprendreConversation(cle))
 ipcMain.on('ouvrir-capture', (_, f) => { if (typeof f === 'string' && path.resolve(f).startsWith(path.resolve(CAPTURES))) shell.openPath(f) })
 ipcMain.on('cacher', () => cacher())
 ipcMain.on('glisse', (_, v) => { glisse = v; if (!v && visible) { win.focus(); app.focus({ steal: true }) } })
@@ -633,7 +634,12 @@ app.whenReady().then(() => {
     distant = require('./distant').demarrer({ dossier: DOSSIER, donnees: DONNEES, config: CONFIG, sauverConfig, noter,
       surQuitter: f => app.on('will-quit', f),
       demander: t => demander(t), arreter: () => { arreter(); envoyer({ k: 'fin', arrete: true }) },
-      nouvelle: () => { arreter(); session.id = null; session.conv = null; prechauffer() } })
+      nouvelle: () => { arreter(); session.id = null; session.conv = null; prechauffer() },
+      version: () => app.getVersion(), python: () => PYTHON, horsAsar: HORS_ASAR, parler: t => parler(t),
+      historique: () => histo.conversations.slice(0, 80).map(c => ({ cle: c.cle, titre: c.titre, maj: c.maj, n: c.echanges.length, active: c.cle === session.conv })),
+      conversation: cle => reprendreConversation(cle, 2),
+      usage: () => ({ ...usage, contexte: contexteTokens }),
+      maj: () => { noter('mise à jour demandée depuis le téléphone'); verifierMaj().then(majSiLibre) } })
   } catch (e) { noter('distant : ' + e) }
   lancerMoteur(null)   // Claude déjà prêt pour la 1re demande
   for (const r of [CONFIG.raccourci, CONFIG.raccourciSecours]) {
@@ -652,7 +658,7 @@ app.whenReady().then(() => {
     { label: 'Quitter', click: () => app.quit() },
   ]))
   construireMenu()
-  setTimeout(verifierMaj, 30000); setInterval(verifierMaj, 6 * 3600 * 1000)
+  setTimeout(verifierMaj, 30000); setInterval(verifierMaj, 30 * 60 * 1000)
   tray.on('click', montrer)
   installation().catch(err => noter('installation : ' + err)).finally(() => { serveurVoix() })
   demarrageAuto()
@@ -727,6 +733,12 @@ async function verifierMaj() {
     }
   } catch (err) { noter('mise à jour : ' + err) }
 }
+// installée toute seule dès que Hey Claude ne sert pas (personne n'a à cliquer, surtout sur Shadow)
+function majSiLibre() {
+  if (!majPrete || occupe || visible || Date.now() - session.derniere < 90000) return
+  noter('mise à jour automatique (Hey Claude libre)'); installerMaj()
+}
+setInterval(majSiLibre, 60000)
 function installerMaj() {
   if (!majPrete) return
   noter('installation de la mise à jour ' + majPrete.v)

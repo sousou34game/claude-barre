@@ -1,6 +1,6 @@
 {
   "name": "claude-barre",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "private": true,
   "main": "main.js",
   "scripts": {
@@ -21,6 +21,7 @@
       "preload.js",
       "index.html",
       "voix.py",
+      "dictee.py",
       "build/icon.png",
       "distant.js",
       "contexte.cs"
