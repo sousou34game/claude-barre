@@ -138,10 +138,15 @@ async function lancerOverlay($: $) {
     if (r.exitCode !== 0) throw new Error(`compilation de overlay.exe : ${(r.stdout + r.stderr).trim().slice(0, 800)}`)
   }
   await ecrireMaintenant($)
-  // l'enfant vit tant que le module est chargé (un rechargement le relance)
+  // l'enfant vit tant que le module est chargé. S'il s'arrête (verrou pris par l'overlay d'une session
+  // qui se termine, plantage…), on le relance : sinon le personnage disparaissait jusqu'à la session suivante.
   void (async () => {
-    try { for await (const _ of $.process.spawn({ argv: [P.overlayExe, P.overlay.replace(/\//g, '\\'), `${$.plugin.root}/hooks/voix`.replace(/\//g, '\\')] })) { /* rien à lire */ } }
-    catch (err) { $.ui.log(`pilote overlay : ${err}`, { to: 'debug' }) }
+    for (;;) {
+      try { for await (const _ of $.process.spawn({ argv: [P.overlayExe, P.overlay.replace(/\//g, '\\'), `${$.plugin.root}/hooks/voix`.replace(/\//g, '\\')] })) { /* rien à lire */ } }
+      catch (err) { $.ui.log(`pilote overlay : ${err}`, { to: 'debug' }) }
+      await new Promise<void>(ok => { $.clock.after(3000, () => ok()) })
+      await ecrireMaintenant($).catch(() => {})
+    }
   })()
 }
 
@@ -399,6 +404,37 @@ function note($: $, t: unknown) {
   if (typeof t !== 'string' || !t.trim()) return
   $.ui.status(`pilote · ${t.trim().slice(0, 80)}`)
   P.bulle = { t: Date.now(), texte: t.trim().slice(0, 70) }   // le personnage le dit dans sa bulle
+  noteT = Date.now()
+}
+// bulle « vraie » : les mots réels de l'action en cours (nom du bouton visé, texte tapé, touches, fenêtre),
+// pas une phrase toute faite ; la note de Claude (ses propres mots) garde la priorité pendant 1,5 s
+let noteT = 0
+const NOMS_TOUCHES: Record<string, string> = { ctrl: 'Ctrl', shift: 'Maj', alt: 'Alt', win: 'Win', enter: 'Entrée', esc: 'Échap', tab: 'Tab', space: 'Espace',
+  backspace: 'Retour', delete: 'Suppr', up: '↑', down: '↓', left: '←', right: '→', home: 'Début', end: 'Fin', pageup: 'Page ↑', pagedown: 'Page ↓',
+  playpause: 'Lecture/pause', mute: 'Muet', volumeup: 'Volume +', volumedown: 'Volume −' }
+function touchesLisibles(t: string) {
+  return t.trim().split(/\s+/).map(c => c.split('+').map(k => NOMS_TOUCHES[k.toLowerCase()] ?? (k.length === 1 ? k.toUpperCase() : k)).join(' + ')).join('  ')
+}
+function court(s: string, n = 26) {
+  const t = String(s).replace(/\s+/g, ' ').trim()
+  return t.length > n ? t.slice(0, n - 1) + '…' : t
+}
+// mini-phrase dite par le personnage, construite avec les vrais mots de l'action
+function phraseSouris(action: string, nom: string) {
+  const n = `« ${court(nom)} »`
+  switch (action) {
+    case 'double': return `Double-clic sur ${n}`
+    case 'droit': return `Clic droit sur ${n}`
+    case 'bouger': return `Je vais sur ${n}`
+    case 'molette': return `Je fais défiler ${n}`
+    case 'glisser': return `Je déplace ${n}`
+    default: return `Je clique sur ${n}`
+  }
+}
+function dit(texte: string) {
+  const t = texte.replace(/\s+/g, ' ').trim()
+  if (!t || Date.now() - noteT < 1500) return
+  P.bulle = { t: Date.now(), texte: t.length > 52 ? t.slice(0, 51) + '…' : t }
 }
 
 function refus(err: unknown) {
@@ -605,6 +641,7 @@ async function outil_ecran($: $, e: Record<string, unknown>): Promise<{ result: 
 
 async function outil_elements($: $, e: Record<string, unknown>): Promise<{ result: Bloc[] }> {
     note($, e.note)
+    if (typeof e.filtre === 'string' && e.filtre.trim()) dit(`Je cherche « ${court(e.filtre)} »`)
     if (e.fenetres === true) {
       const r = await exe($, ['fenetres'])
       if (!r.ok) throw new Error(r.erreur ?? 'fenêtres illisibles')
@@ -641,6 +678,7 @@ async function faireSouris($: $, e: Record<string, unknown>): Promise<{ fait: st
         throw new Introuvable(`Aucun élément nommé « ${e.cible} ». ${proches}`)
       }
       p = { x: t.elt[2], y: t.elt[3] }
+      dit(phraseSouris(action, t.elt[1]))
       quoi = `${t.elt[0]} « ${t.elt[1]} »${t.autres ? ` (${t.autres} autre(s) correspondance(s) : précise si ce n’est pas le bon)` : ''}`
     } else if (typeof e.element === 'number' && P.elements[e.element]) {
       // un numéro ne vaut que pour la fenêtre où la liste a été lue
@@ -648,6 +686,7 @@ async function faireSouris($: $, e: Record<string, unknown>): Promise<{ fait: st
       if (maintenant !== P.elementsTitre) throw new Error(`la liste d’éléments vient de « ${P.elementsTitre} », la fenêtre active est « ${maintenant} » : relis elements ou vise par cible`)
       const el = P.elements[e.element]!
       p = { x: el[2], y: el[3] }
+      dit(phraseSouris(action, el[1]))
       quoi = `${el[0]} « ${el[1]} »`
     } else if (typeof e.x === 'number' && typeof e.y === 'number') {
       p = reel(e.x, e.y)
@@ -672,8 +711,8 @@ async function outil_clavier($: $, e: Record<string, unknown>): Promise<{ result
 async function faireClavier($: $, e: Record<string, unknown>): Promise<{ fait: string; titre?: string }> {
     const fait: string[] = []
     let r: Rep | undefined
-    if (typeof e.texte === 'string' && e.texte) { r = await agir($, ['texte', b64(e.texte)]); fait.push(`texte tapé (${e.texte.length} car.)`) }
-    if (typeof e.touches === 'string' && e.touches.trim()) { r = await agir($, ['touches', combos(e.touches)]); fait.push(`touches « ${e.touches.trim()} »`) }
+    if (typeof e.texte === 'string' && e.texte) { dit(`J'écris « ${court(e.texte, 30)} »`); r = await agir($, ['texte', b64(e.texte)]); fait.push(`texte tapé (${e.texte.length} car.)`) }
+    if (typeof e.touches === 'string' && e.touches.trim()) { dit(`J'appuie sur ${touchesLisibles(e.touches)}`); r = await agir($, ['touches', combos(e.touches)]); fait.push(`touches « ${e.touches.trim()} »`) }
     if (!fait.length) throw new Error('donne "texte" ou "touches"')
     return { fait: fait.join(', ') + '.', titre: r?.titre }
   }

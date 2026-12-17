@@ -288,7 +288,7 @@ public class Perso : Calque {
   long tVise, tBulle, tApparu, tClic, tClign;
   float ox2 = -1, oy2 = -1;       // fin d'un glisser
   float rx = -1, ry = -1;         // point visé (onde de clic)
-  string texteBulle = ""; float bulleA;
+  string texteBulle = ""; float bulleA; long tsBulle;
   readonly Random hasard = new Random();
   public new bool Visible { get; private set; }
 
@@ -313,7 +313,7 @@ public class Perso : Calque {
 
   public void Montrer(bool v) {
     if (v && !Visible) {
-      Visible = true; tApparu = Overlay.Maintenant(); salut = Replique("salut", "Je prends la main !");
+      Visible = true; tApparu = Overlay.Maintenant();
       Natif.POINT c; GetCursorPos(out c);
       if (alpha < .05f) { px = tx = c.x + 40 * E; py = ty = c.y + 40 * E; vx = vy = 0; }
       base.Visible = true;
@@ -330,7 +330,6 @@ public class Perso : Calque {
       if (p.Length >= 6 && long.TryParse(p[0], out t) && float.TryParse(p[1], out x) && float.TryParse(p[2], out y)) {
         type = p[3]; float.TryParse(p[4], out x2); float.TryParse(p[5], out y2);
         tVise = Overlay.Maintenant();
-        phrase = Replique(type, "");
         if (x >= 0 && y >= 0 && type != "tape" && type != "voit" && type != "lit") {
           rx = x; ry = y;
           Poser(x, y);
@@ -342,7 +341,13 @@ public class Perso : Calque {
     if (Overlay.Bulle != bulle) {
       bulle = Overlay.Bulle;
       int i = bulle.IndexOf(' ');
-      if (i > 0 && bulle.Length > i + 1) { texteBulle = bulle.Substring(i + 1).Trim(); tBulle = Overlay.Maintenant(); }
+      // plusieurs sessions Claude écrivent ce fichier tour à tour : une bulle n'est prise (et dite) qu'une fois,
+      // si elle est plus récente que la dernière et date de moins de 4 s
+      long ts, now = Overlay.Maintenant();
+      if (i > 0 && bulle.Length > i + 1 && long.TryParse(bulle.Substring(0, i), out ts) && ts > tsBulle) {
+        tsBulle = ts;
+        if (now - ts < 4000) { texteBulle = bulle.Substring(i + 1).Trim(); tBulle = now; if (!Overlay.Intro) Parler(texteBulle); }
+      }
     }
   }
 
@@ -385,6 +390,70 @@ public class Perso : Calque {
     try { using (var fs = File.OpenRead(w)) { var br = new BinaryReader(fs); fs.Position = 28; int oct = br.ReadInt32(); if (oct > 0) duree = (fs.Length - 44) * 1000 / oct; } } catch { }
     try { File.WriteAllText(DuoPerso, (t + duree + 150).ToString()); } catch { }
   }
+  // ── vraie parole : le texte de la bulle est dit à voix haute (edge-tts, serveur parole.py persistant) ──
+  [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int mciSendString(string cmd, StringBuilder ret, int len, IntPtr cb);
+  System.Diagnostics.Process parole;
+  StreamWriter paroleEntree;
+  string paroleSuivante; long tSuivante;
+  int paroleId, paroleAttendu; long tDemande, tParle;
+  bool ParoleDemarree() {
+    if (parole != null && !parole.HasExited) return true;
+    try {
+      string py = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(Overlay.Sons)), "parole.py");
+      if (!File.Exists(py)) return false;
+      var psi = new System.Diagnostics.ProcessStartInfo("python", "-I \"" + py + "\"");
+      psi.UseShellExecute = false; psi.CreateNoWindow = true;
+      psi.RedirectStandardInput = true; psi.RedirectStandardOutput = true;
+      psi.StandardOutputEncoding = Encoding.UTF8;
+      psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+      parole = System.Diagnostics.Process.Start(psi);
+      paroleEntree = new StreamWriter(parole.StandardInput.BaseStream, new UTF8Encoding(false));
+      paroleEntree.AutoFlush = true;
+      var pr = parole;
+      new Thread(() => {
+        try {
+          string l;
+          while ((l = pr.StandardOutput.ReadLine()) != null) {
+            int id; if (!int.TryParse(l.Trim(), out id)) continue;
+            try { BeginInvoke((Action)(() => JouerParole(id))); } catch { }
+          }
+        } catch { }
+      }) { IsBackground = true }.Start();
+      return true;
+    } catch { parole = null; return false; }
+  }
+  string FichierParole(int id) { return Path.Combine(Path.GetTempPath(), "claude-perso-parole-" + (id % 4) + ".mp3"); }
+  void Parler(string texte) {
+    try {
+      if (Overlay.Sons.Length == 0) return;
+      long t = Overlay.Maintenant();
+      LireClaude(t);
+      if (claudeParle) return;                                         // Claude parle : elle se tait
+      if (t - tParle < 250 || (paroleAttendu != 0 && t - tDemande < 3000)) { paroleSuivante = texte; tSuivante = t; return; }   // une à la fois : la plus récente attend son tour
+      string propre = texte.Replace("«", "").Replace("»", "").Replace("…", "").Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Trim();
+      if (propre.Length == 0 || !ParoleDemarree()) return;
+      int id = ++paroleId;
+      paroleAttendu = id; tDemande = t;
+      paroleEntree.Write(id + "\t" + FichierParole(id) + "\t" + propre + "\n");
+    } catch { }
+  }
+  void JouerParole(int id) {
+    if (id != paroleAttendu) return;
+    paroleAttendu = 0;
+    long t = Overlay.Maintenant();
+    LireClaude(t);
+    if (claudeParle || t - tDemande > 4000) return;   // trop tard : l'action est déjà passée
+    if (lecteur != null) lecteur.Stop();
+    mciSendString("close persoparole", null, 0, IntPtr.Zero);
+    if (mciSendString("open \"" + FichierParole(id) + "\" type mpegvideo alias persoparole", null, 0, IntPtr.Zero) != 0) return;
+    mciSendString("set persoparole time format milliseconds", null, 0, IntPtr.Zero);
+    var sb = new StringBuilder(32);
+    mciSendString("status persoparole length", sb, 32, IntPtr.Zero);
+    long duree; if (!long.TryParse(sb.ToString().Trim(), out duree) || duree <= 0) duree = 1500;
+    mciSendString("play persoparole", null, 0, IntPtr.Zero);
+    tParle = t + duree;
+    try { File.WriteAllText(DuoPerso, (t + duree + 150).ToString()); } catch { }
+  }
   static bool EstAction(string c) { return c == "clic" || c == "bouger" || c == "molette" || c == "glisser" || c == "tape" || c == "voit" || c == "zoom" || c == "lit"; }
   // une variante au hasard (jamais la même deux fois de suite) ; la voix est rationnée pour ne pas radoter :
   // une même sorte d'action n'est dite qu'une fois toutes les 20 s (45 s pour regarder / lire), 5 s mini entre deux
@@ -422,24 +491,8 @@ public class Perso : Calque {
 
   string Dire(long t) {
     if (Overlay.Intro) return texteIntro;
-    if (t - tApparu < 2600) return salut.Length > 0 ? salut : "Je prends la main !";
-    if (texteBulle.Length > 0 && t - tBulle < 4500 && tBulle >= tVise - 400) return texteBulle;
-    long a = t - tVise;
-    if (a < 3500 && phrase.Length > 0) return phrase;
-    if (a < 3500) {
-      switch (type) {
-        case "clic": return a < 1400 ? "Ici !" : "Clic !";
-        case "bouger": return "Par là…";
-        case "molette": return "Je fais défiler…";
-        case "glisser": return "Je déplace ça…";
-        case "tape": return "J'écris…";
-        case "voit": return "Je regarde…";
-        case "zoom": return "Je regarde de plus près…";
-        case "lit": return "Je lis les boutons…";
-      }
-    }
+    // bulles = uniquement les vrais mots de l'action en cours (bouton visé, texte tapé, touches, note de Claude)
     if (texteBulle.Length > 0 && t - tBulle < 4500) return texteBulle;
-    if (Overlay.Travaille()) return "Hmm…";
     return "";
   }
 
@@ -448,8 +501,13 @@ public class Perso : Calque {
     if (Overlay.Intro) { if (!PasIntro(t)) return false; }
     // sa réplique attendait que Claude finisse sa phrase
     LireClaude(t);
+    // vraie parole en attente (elle finissait sa phrase précédente) : dite dès que possible, sinon oubliée
+    if (paroleSuivante != null) {
+      if (t - tSuivante > 2500) paroleSuivante = null;
+      else if (t - tParle >= 250 && paroleAttendu == 0) { var s = paroleSuivante; paroleSuivante = null; Parler(s); }
+    }
     if (enAttente != null && !claudeParle) { if (t - tAttente < 4000) Jouer(enAttente, t); enAttente = null; }
-    if (Overlay.StopA > stopVu) { stopVu = Overlay.StopA; if (Visible) { phrase = Replique("stop", "D'accord, j'arrête !"); tVise = t; type = "stop"; } }
+    if (Overlay.StopA > stopVu) { stopVu = Overlay.StopA; if (Visible) { tVise = t; type = "stop"; } }
     if (!Visible && alpha <= 0.01f) { if (base.Visible) base.Visible = false; return true; }
     float dt = 1f / 60f;
     alpha += (alphaCible - alpha) * .12f;
@@ -457,7 +515,7 @@ public class Perso : Calque {
     if (ox2 >= 0 && t - tVise > 450) { Poser(ox2, oy2); rx = ox2; ry = oy2; ox2 = -1; }
     // Claude a fini pendant qu'il est là : « Et voilà ! »
     string tr = Overlay.Travail ? "1" : "0";
-    if (travailAvant == "1" && tr == "0" && Visible) { phrase = Replique("fin", "Et voilà !"); tVise = t; type = "fin"; }
+    if (travailAvant == "1" && tr == "0" && Visible) { tVise = t; type = "fin"; }
     travailAvant = tr;
     // ressort amorti (vif mais sans rebond excessif)
     float k = 70f, d = 13f;

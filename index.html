@@ -38,6 +38,8 @@
 
   #reponse { padding: 16px 20px 14px; max-height: 470px; display: flex; flex-direction: column; gap: 8px; }
   #defile { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; min-height: 4px; padding-right: 4px; user-select: text; }
+  /* rien ne se laisse écraser : sinon le texte déborde sous la grande capture */
+  #defile > * { flex-shrink: 0; }
   #question:empty { display: none; }
   #fil:empty { display: none; }
   #fil .echange { display: flex; flex-direction: column; gap: 6px; padding-bottom: 12px; margin-bottom: 4px; border-bottom: 1px solid var(--bord); }
@@ -637,6 +639,67 @@ function ligneJournal(classe, t) {
 }
 let penseeEl = null
 
+// ───────────────── sound design : sons doux synthétisés (aucun fichier, quasi rien en mémoire) ─────────────────
+// palette chaude « Claude » : sinus + triangle feutrés, attaques douces, petite salle de réverbération,
+// intervalles pentatoniques (rien d'agressif, rien de « bip » système)
+const SONS = (() => {
+  let ctx, sortie, salle
+  function init() {
+    if (ctx) return true
+    try { ctx = new AudioContext() } catch { return false }
+    sortie = ctx.createGain(); sortie.gain.value = 0.32
+    const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -18; comp.ratio.value = 3
+    sortie.connect(comp); comp.connect(ctx.destination)
+    // réverbération courte et douce (réponse impulsionnelle générée)
+    salle = ctx.createConvolver()
+    const n = Math.floor(ctx.sampleRate * 1.4), ir = ctx.createBuffer(2, n, ctx.sampleRate)
+    for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3.2) }
+    salle.buffer = ir
+    const retour = ctx.createGain(); retour.gain.value = 0.22
+    const filtre = ctx.createBiquadFilter(); filtre.type = 'lowpass'; filtre.frequency.value = 3200
+    salle.connect(filtre); filtre.connect(retour); retour.connect(sortie)
+    return true
+  }
+  // une note feutrée : fondamentale sinus + triangle une octave au-dessus, très peu
+  function note(f, t, dur, vol = 0.5, glisse = 0) {
+    const g = ctx.createGain(), lp = ctx.createBiquadFilter()
+    lp.type = 'lowpass'; lp.frequency.setValueAtTime(Math.min(6000, f * 6), t); lp.frequency.exponentialRampToValueAtTime(Math.max(300, f * 1.5), t + dur)
+    g.gain.setValueAtTime(0.0001, t)
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.012)
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
+    for (const [type, mult, v] of [['sine', 1, 1], ['triangle', 2, 0.18], ['sine', 3, 0.05]]) {
+      const o = ctx.createOscillator(), og = ctx.createGain()
+      o.type = type; o.frequency.setValueAtTime(f * mult, t)
+      if (glisse) o.frequency.exponentialRampToValueAtTime(f * mult * glisse, t + Math.min(dur, 0.18))
+      og.gain.value = v; o.connect(og); og.connect(lp); o.start(t); o.stop(t + dur + 0.05)
+    }
+    lp.connect(g); g.connect(sortie); g.connect(salle)
+  }
+  // souffle filtré (air, mouvement)
+  function souffle(t, dur, de, a, vol = 0.12) {
+    const n = Math.floor(ctx.sampleRate * dur), b = ctx.createBuffer(1, n, ctx.sampleRate), d = b.getChannelData(0)
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1
+    const s = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain()
+    s.buffer = b; bp.type = 'bandpass'; bp.Q.value = 1.4
+    bp.frequency.setValueAtTime(de, t); bp.frequency.exponentialRampToValueAtTime(a, t + dur)
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + dur * 0.35); g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
+    s.connect(bp); bp.connect(g); g.connect(sortie); g.connect(salle); s.start(t); s.stop(t + dur)
+  }
+  const jouer = f => { if (!init()) return; if (ctx.state === 'suspended') ctx.resume(); f(ctx.currentTime + 0.02) }
+  return {
+    // ouverture : deux notes qui montent (ré → la) + un souffle qui s'ouvre
+    ouvrir: () => jouer(t => { souffle(t, 0.35, 500, 2400, 0.07); note(587.3, t + 0.02, 0.55, 0.32); note(880, t + 0.11, 0.9, 0.26) }),
+    // fermeture : la même idée qui redescend, plus discrète
+    fermer: () => jouer(t => { souffle(t, 0.28, 2000, 450, 0.05); note(880, t, 0.35, 0.18); note(587.3, t + 0.08, 0.55, 0.16) }),
+    // envoi : petit « pluck » qui part vers le haut + souffle bref (la question s'envole)
+    envoyer: () => jouer(t => { souffle(t, 0.22, 900, 3600, 0.06); note(659.3, t, 0.3, 0.26, 1.5) }),
+    // réponse terminée : accord chaud arpégé (ré – fa# – la – ré), doux et posé
+    reponse: () => jouer(t => { [587.3, 740, 880, 1174.7].forEach((f, i) => note(f, t + i * 0.055, 1.1 - i * 0.12, 0.2 - i * 0.03)) }),
+    // début de réponse : une seule goutte très légère
+    debut: () => jouer(t => note(1174.7, t, 0.25, 0.08)),
+  }
+})()
+
 B.sur('claude', m => {
   switch (m.k) {
     case 'image':
@@ -670,7 +733,7 @@ B.sur('claude', m => {
     case 'fin':
       occupe = false; corps.classList.remove('occupe')
       clearTimeout(minuteurParole)
-      if (!m.arrete) parlerLaSuite(true); else toutMontrer()
+      if (!m.arrete) { SONS.reponse(); parlerLaSuite(true) } else toutMontrer()
       if (!VOIX.enCours()) LOGO.etat('repos')
       afficher(); majEnvoyer()
       if (questionActuelle) B.memoriser({ q: questionActuelle, r: brut, captures: capturesActuelles.map(c => c.fichier) })
@@ -693,6 +756,7 @@ $('#barre').addEventListener('submit', e => {
   archiver()
   brut = ''; ditJusqua = 0; montre = 0; quand = []; afficher()
   questionActuelle = t; $('#question').textContent = t
+  SONS.envoyer()
   B.demande(t); demandes = [t, ...demandes.filter(x => x !== t)]; rappel = -1
   montrerReponse()
   ligneJournal('statut', '— ' + t)
@@ -842,11 +906,11 @@ function montrerReponse() {
   r.classList.remove('cachee'); requestAnimationFrame(() => requestAnimationFrame(() => r.classList.add('visible')))
 }
 B.sur('ouvrir', () => {
-  corps.classList.add('ouvert'); LOGO.ouvrir()
+  corps.classList.add('ouvert'); LOGO.ouvrir(); SONS.ouvrir()
   if (brut || occupe || fil.childElementCount) montrerReponse()
   setTimeout(() => saisie.focus(), 60)
 })
-B.sur('fermer', () => { corps.classList.remove('ouvert'); LOGO.ferme() })
+B.sur('fermer', () => { corps.classList.remove('ouvert'); LOGO.ferme(); SONS.fermer() })
 B.sur('voix-pret', () => corps.classList.remove('qwen-attente'))
 B.config().then(c => {
   corps.classList.toggle('qwen-attente', c.liste.some(v => v.id.startsWith('qwen:')) && !c.qwenPret)
