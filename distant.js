@@ -25,8 +25,23 @@ function demarrer(o) {
   const auth = { authorization: 'Bearer ' + config.codeDistant }
   noter('distant : rôle ' + role)
 
-  // dictée : Whisper est-il là ? (annoncé au relais, le téléphone se rabat sinon sur la dictée de l'iPhone)
-  const verifWhisper = new Promise(ok => execFile(o.python(), ['-c', 'import whisper'], { windowsHide: true, timeout: 60000 }, err => { etat.whisper = !err; ok() }))
+  // dictée : Whisper (ou faster-whisper) est-il là ? Annoncé au relais ; s'il manque, on installe faster-whisper
+  // tout seul (léger, sans carte graphique) et on se rebranche pour l'annoncer.
+  const TEST_WHISPER = "import importlib.util as u, sys; sys.exit(0 if u.find_spec('whisper') or u.find_spec('faster_whisper') else 1)"
+  const essaiWhisper = () => new Promise(ok => execFile(o.python(), ['-c', TEST_WHISPER], { windowsHide: true, timeout: 60000 }, err => { etat.whisper = !err; ok(!err) }))
+  const verifWhisper = essaiWhisper().then(present => {
+    if (present) return
+    noter('dictée : installation de faster-whisper')
+    execFile(o.python(), ['-m', 'pip', 'install', '--user', '--quiet', 'faster-whisper'], { windowsHide: true, timeout: 900000 }, async err => {
+      if (err || !(await essaiWhisper())) return noter('dictée : faster-whisper pas installé ' + String(err || '').slice(0, 200))
+      noter('dictée : faster-whisper installé, téléchargement du modèle')
+      execFile(o.python(), [path.join(o.horsAsar, 'dictee.py'), '--prechauffer'], { windowsHide: true, timeout: 900000 }, e => {
+        noter('dictée : modèle ' + (e ? 'pas prêt ' + String(e).slice(0, 200) : 'prêt'))
+        if (flux) flux.abort()   // on se rebranche pour annoncer la dictée au téléphone
+      })
+    })
+  })
+  let flux = null
 
   // ───── côté agent (les deux PC) : connexion sortante au relais ─────
   async function brancher() {
@@ -36,7 +51,8 @@ function demarrer(o) {
       await verifWhisper
       const base = config.relaisUrl || RELAIS
       const cap = ['voix', 'pieces', etat.whisper ? 'whisper' : ''].filter(Boolean).join(',')
-      const r = await fetch(`${base}/agent?role=${role}&v=${encodeURIComponent(o.version())}&cap=${cap}`, { headers: auth })
+      flux = new AbortController()
+      const r = await fetch(`${base}/agent?role=${role}&v=${encodeURIComponent(o.version())}&cap=${cap}`, { headers: auth, signal: flux.signal })
       if (!r.ok) throw new Error('relais ' + r.status)
       etat.base = base; etat.connecte = true; noter('distant : branché au relais ' + base)
       let reste = ''

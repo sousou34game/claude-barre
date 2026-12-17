@@ -16,12 +16,34 @@ def repondre(d):
 
 
 def charger():
+    # Whisper d'OpenAI (carte graphique) s'il est là, sinon faster-whisper (léger, tourne bien sur le processeur)
     global modele
     if modele is None:
-        import torch, whisper
-        gpu = torch.cuda.is_available()
-        modele = whisper.load_model("medium" if gpu else "small", device="cuda" if gpu else "cpu")
+        try:
+            import torch, whisper
+            gpu = torch.cuda.is_available()
+            m = whisper.load_model("medium" if gpu else "small", device="cuda" if gpu else "cpu")
+            modele = lambda f: m.transcribe(f, language="fr", fp16=gpu, initial_prompt=AMORCE)["text"]
+        except ImportError:
+            from faster_whisper import WhisperModel
+            m = WhisperModel("small", device="auto", compute_type="int8")
+            modele = lambda f: "".join(s.text for s in m.transcribe(decoder(f), language="fr", initial_prompt=AMORCE, vad_filter=True)[0])
     return modele
+
+
+AMORCE = "Bonjour Claude, peux-tu m'aider ?"
+
+
+def decoder(f):
+    # audio (m4a de l'iPhone, webm…) → 16 kHz mono : fait ici, le décodeur de faster-whisper casse avec les PyAV récents
+    import av, numpy as np
+    morceaux = []
+    with av.open(f) as c:
+        rs = av.AudioResampler(format="s16", layout="mono", rate=16000)
+        for trame in c.decode(audio=0):
+            morceaux += [x.to_ndarray().reshape(-1) for x in rs.resample(trame)]
+        morceaux += [x.to_ndarray().reshape(-1) for x in rs.resample(None)]
+    return np.concatenate(morceaux).astype(np.float32) / 32768.0
 
 
 def veille():
@@ -31,6 +53,9 @@ def veille():
             os._exit(0)
 
 
+if "--prechauffer" in sys.argv:  # télécharge le modèle une fois (après l'installation automatique)
+    charger()
+    sys.exit(0)
 threading.Thread(target=veille, daemon=True).start()
 for ligne in sys.stdin:
     try:
@@ -39,10 +64,7 @@ for ligne in sys.stdin:
         continue
     derniere = time.time()
     try:
-        m = charger()
-        res = m.transcribe(r["fichier"], language="fr", fp16=m.device.type == "cuda",
-                           initial_prompt="Bonjour Claude, peux-tu m'aider ?")
-        repondre({"id": r["id"], "texte": res["text"].strip()})
+        repondre({"id": r["id"], "texte": charger()(r["fichier"]).strip()})
     except Exception as e:
         repondre({"id": r["id"], "erreur": str(e)[:300]})
     derniere = time.time()
