@@ -29,7 +29,7 @@
 
   /* ───── cartes (raisonnement, réponse) ───── */
   .carte {
-    width: 680px; background: var(--fond-carte); border: 1px solid var(--bord); border-radius: 22px;
+    width: 800px; background: var(--fond-carte); border: 1px solid var(--bord); border-radius: 22px;
     box-shadow: var(--ombre); opacity: 0; transform: translateY(14px) scale(.98); pointer-events: none;
     transition: opacity .32s var(--doux-sortie), transform .42s var(--doux-sortie), max-height .4s var(--doux-sortie);
   }
@@ -148,7 +148,7 @@
     box-shadow: var(--ombre); display: flex; align-items: center; padding: 0 8px 0 22px; gap: 4px; opacity: 0; overflow: hidden;
     transition: width .6s var(--doux-sortie) .08s, opacity .2s ease .08s;
   }
-  body.ouvert #barre { width: 604px; opacity: 1; }
+  body.ouvert #barre { width: 724px; opacity: 1; }
   body:not(.ouvert) #barre { transition: width .28s ease-in, opacity .2s ease .1s; }
   /* liseré animé pendant que Claude réfléchit */
   #barre::before {
@@ -174,13 +174,36 @@
   @keyframes piece-arrive { from { opacity: 0; transform: scale(.85); } }
   body.survol #barre { border-color: var(--claude); box-shadow: var(--ombre), 0 0 0 4px color-mix(in srgb, var(--claude) 25%, transparent); }
 
+  .piece.contexte { max-width: 150px; background: rgba(255,255,255,.08); }
+  .piece.contexte i { font-style: normal; opacity: .75; }
+  /* liens dans les réponses : un clic les ouvre dans le navigateur */
+  #defile a { color: var(--claude-clair); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; word-break: break-all; }
+  #defile a:hover { color: #fff; }
+  #defile ::selection, #journal ::selection { background: rgba(217,119,87,.45); color: #fff; }
+  /* jauge des limites : ce qui reste sur la session de 5 h (anneau) */
+  #jauge { position: relative; }
+  #jauge svg { width: 26px; height: 26px; transform: rotate(-90deg); stroke-linecap: round; }
+  #jauge .fond { stroke: rgba(255,255,255,.12); stroke-width: 3; fill: none; }
+  #jauge .arc { stroke: var(--jauge, #7BC47F); stroke-width: 3; fill: none; transition: stroke-dashoffset .6s var(--doux-sortie), stroke .4s; }
+  #jauge b { position: absolute; inset: 0; display: grid; place-items: center; font-size: 9.5px; font-weight: 600; color: var(--doux); letter-spacing: -.02em; }
+  #jauge.inconnue { display: none; }
+  #jauge[data-info]:hover::after { white-space: pre; text-align: left; line-height: 1.55; padding: 7px 11px; }
+  .fichiers { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 2px; }
+  .fichiers:empty { display: none; }
+  .fichier { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: rgba(255,255,255,.05); border: 1px solid var(--bord);
+    color: var(--texte); font: inherit; font-size: 13px; text-align: left; cursor: pointer; min-width: 0; transition: background .15s, border-color .15s; }
+  .fichier:hover { background: rgba(217,119,87,.12); border-color: rgba(217,119,87,.5); }
+  .fichier b { font-weight: 500; white-space: nowrap; }
+  .fichier small { color: var(--doux); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; min-width: 0; }
+  .fichier i { font-style: normal; font-size: 11px; color: var(--claude-clair); margin-left: auto; white-space: nowrap; }
+  #question .ajout { color: var(--claude-clair); }
   #saisie {
     flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: 0; color: var(--texte);
     font: inherit; font-size: 16.5px; letter-spacing: .005em; user-select: text;
   }
   #saisie::placeholder { color: var(--tres-doux); }
   .bouton {
-    width: 40px; height: 40px; border-radius: 50%; border: 0; background: transparent; color: var(--doux); flex: none;
+    width: 36px; height: 36px; border-radius: 50%; border: 0; background: transparent; color: var(--doux); flex: none;
     display: grid; place-items: center; cursor: pointer; transition: background .15s, color .15s, transform .15s;
   }
   .bouton:hover { background: rgba(255,255,255,.07); color: var(--texte); }
@@ -193,6 +216,9 @@
   #envoyer .stop { display: none; }
   body.occupe #envoyer .fleche, body.parole #envoyer .fleche { display: none; }
   body.occupe #envoyer .stop, body.parole #envoyer .stop { display: block; fill: currentColor; stroke: none; }
+  /* du texte tapé pendant que Claude travaille : la flèche revient, le message s'ajoute à la file */
+  body.ajout #envoyer .fleche { display: block !important; }
+  body.ajout #envoyer .stop { display: none !important; }
   .bouton[data-info]:hover::after {
     content: attr(data-info); position: fixed; bottom: 100px; transform: translateX(-50%); margin-left: 20px;
     background: #0e0d0d; color: var(--texte); font-size: 12px; padding: 5px 9px; border-radius: 7px; white-space: nowrap; pointer-events: none;
@@ -224,6 +250,7 @@
       <div id="fil"></div>
       <div id="question"></div>
       <div id="texte"></div>
+      <div id="fichiers-tour" class="fichiers"></div>
       <div id="captures" class="captures"></div>
     </div>
     <div id="activite"><span class="point"></span><span id="activite-texte">Claude réfléchit…</span></div>
@@ -233,6 +260,9 @@
     <form id="barre" class="ui" autocomplete="off">
       <div id="pieces"></div>
       <input id="saisie" placeholder="Demande à Claude…" spellcheck="false">
+      <button type="button" class="bouton inconnue" id="jauge" aria-label="Limites d'utilisation" data-info="Limites d'utilisation">
+        <svg viewBox="0 0 26 26"><circle class="fond" cx="13" cy="13" r="10.5"/><circle class="arc" cx="13" cy="13" r="10.5" stroke-dasharray="66" stroke-dashoffset="66"/></svg><b></b>
+      </button>
       <button type="button" class="bouton" id="micro" aria-label="Dicter (Win + H)" data-info="Dicter (Win + H)">
         <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
       </button>
@@ -364,7 +394,7 @@ const VOIX = (() => {
     })()
   }
   function nettoyer(t) {
-    return t.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`([^`]*)`/g, '$1').replace(/\*\*|__|^#+\s*|^\s*[-*•]\s+/gm, '')
+    return t.replace(/^[ \t]*📁[^\n]*(\n[ \t]*[A-Za-z]:\\[^\n]*)?/gm, ' ').replace(/^[ \t]*[A-Za-z]:\\[^\n]*$/gm, ' ').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`([^`]*)`/g, '$1').replace(/\*\*|__|^#+\s*|^\s*[-*•]\s+/gm, '')
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/https?:\/\/\S+/g, 'le lien').replace(/[A-Za-z]:\\[^\s,;]+/g, 'le fichier').replace(/\s+/g, ' ').trim()
   }
   // plage = [début, fin] du texte affiché que cette phrase couvre : il apparaît au rythme de la voix
@@ -538,15 +568,38 @@ function fondre(vu) {
   }
 }
 function echapper(s) { return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])) }
+// liens : [texte](url) et adresses nues deviennent cliquables (ouverts dans le navigateur, jamais dans la barre)
+const RE_LIEN = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|https?:\/\/(?:(?!&quot;|&lt;|&gt;)[^\s<>])+/g
+function lier(h) {
+  return h.replace(RE_LIEN, (m, txt, url) => {
+    if (!txt) { const fin = m.match(/[.,;:!?)\]»]+$/); const u = fin ? m.slice(0, -fin[0].length) : m; return `<a data-lien href="${u}">${u}</a>${fin ? fin[0] : ''}` }
+    return `<a data-lien href="${url}">${txt}</a>`
+  })
+}
+// une ligne « 📁 chemin » (fichier fait par une commande : vidéo, export…) devient une carte cliquable
+function carteFichierHtml(chemin, etiquette) {
+  const c = chemin.trim().replace(/^["'`]|["'`]$/g, '')
+  const nom = c.split(/[\\/]/).filter(Boolean).pop() || c, dossier = c.slice(0, c.length - nom.length).replace(/[\\/]$/, '')
+  return `<button type="button" class="fichier" data-fichier="${echapper(c)}" title="Afficher dans l'Explorateur">📁 <b>${echapper(nom)}</b><small>${echapper(dossier)}</small>${etiquette ? `<i>${etiquette}</i>` : ''}</button>`
+}
 function rendu(md) {
+  md = md.replace(/^[ \t]*📁[ \t]*\n?[ \t]*(\S.*)$/gm, (_, c) => '\u0000F' + c + '\u0000')
   const blocs = md.split(/```/)
   return blocs.map((b, i) => {
     if (i % 2) return `<pre>${echapper(b.replace(/^\w*\n/, ''))}</pre>`
-    return echapper(b).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    return lier(echapper(b)).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .split(/\n{2,}/).map(p => p.trim() ? `<p>${p.replace(/\n/g, '<br>')}</p>` : '').join('')
+      .replace(/\u0000F([^\u0000]*)\u0000(<br>)?/g, (_, c) => '</p><div class="fichiers">' + carteFichierHtml(c.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')) + '</div><p>').replace(/<p>(\s|<br>)*<\/p>/g, '')
   }).join('')
 }
+// texte sélectionné dans la réponse : on ne redessine pas dessous (sinon la sélection saute) ; on rattrape après
+let rendreApres = false
+function selectionDans(el) { const s = getSelection(); return s && !s.isCollapsed && s.rangeCount && el.contains(s.getRangeAt(0).commonAncestorContainer) }
+document.addEventListener('selectionchange', () => { if (rendreApres && !selectionDans(texteEl)) { rendreApres = false; afficher() } })
+document.addEventListener('click', e => { const fi = e.target.closest && e.target.closest('[data-fichier]'); if (fi) { B.montrerFichier(fi.dataset.fichier); return } })
+document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('a[data-lien]'); if (a) { e.preventDefault(); B.ouvrirLien(a.getAttribute('href')) } })
 function afficher() {
+  if (selectionDans(texteEl)) { rendreApres = true; return }
   const synchro = VOIX.estActif()
   const vu = synchro ? brut.slice(0, montre) : brut
   texteEl.innerHTML = rendu(vu) + (occupe || vu.length < brut.length ? '<span class="curseur"></span>' : '')
@@ -560,25 +613,34 @@ function afficher() {
 function suivreBas(force) { if (force || defile.scrollHeight - defile.scrollTop - defile.clientHeight < 90) defile.scrollTop = defile.scrollHeight }
 
 // ───────── captures (ce que Claude regarde) + fil de la conversation ─────────
-let questionActuelle = '', capturesActuelles = []
+let questionActuelle = '', capturesActuelles = [], fichiersActuels = []
+const fichiersEl = $('#fichiers-tour')
+function ajouterFichierTour(chemin, cree) {
+  const deja = fichiersActuels.find(f => f.chemin.toLowerCase() === chemin.toLowerCase())
+  if (deja) return
+  fichiersActuels.push({ chemin, cree })
+  fichiersEl.insertAdjacentHTML('beforeend', carteFichierHtml(chemin, cree ? 'créé' : 'modifié'))
+  suivreBas()
+}
 function vignetteEl(c) {
   const i = new Image(); i.src = c.src; i.alt = 'Capture'; i.title = 'Ouvrir en grand'
   i.onclick = () => B.ouvrirCapture(c.fichier); i.onload = () => suivreBas()
   return i
 }
-function echangeEl(q, r, caps) {
+function echangeEl(q, r, caps, fichs) {
   const d = document.createElement('div'); d.className = 'echange'
   const qe = document.createElement('div'); qe.className = 'q'; qe.textContent = q; d.appendChild(qe)
   if (r) { const re = document.createElement('div'); re.className = 'r'; re.innerHTML = rendu(r); d.appendChild(re) }
+  if (fichs && fichs.length) { const fe = document.createElement('div'); fe.className = 'fichiers'; fe.innerHTML = fichs.map(f => carteFichierHtml(f.chemin, f.cree ? 'créé' : 'modifié')).join(''); d.appendChild(fe) }
   if (caps && caps.length) { const ce = document.createElement('div'); ce.className = 'captures'; caps.forEach(c => ce.prepend(vignetteEl(c))); d.appendChild(ce) }
   return d
 }
 // l'échange en cours rejoint le fil (au-dessus) quand une nouvelle demande part
 function archiver() {
-  if (questionActuelle) fil.appendChild(echangeEl(questionActuelle, brut, capturesActuelles))
-  questionActuelle = ''; capturesActuelles = []; capEl.textContent = ''; $('#question').textContent = ''
+  if (questionActuelle) fil.appendChild(echangeEl(questionActuelle, brut, capturesActuelles, fichiersActuels))
+  questionActuelle = ''; capturesActuelles = []; fichiersActuels = []; fichiersEl.textContent = ''; capEl.textContent = ''; $('#question').textContent = ''
 }
-function viderFil() { fil.textContent = ''; capEl.textContent = ''; questionActuelle = ''; capturesActuelles = [] }
+function viderFil() { fil.textContent = ''; capEl.textContent = ''; fichiersEl.textContent = ''; fichiersActuels = []; questionActuelle = ''; capturesActuelles = [] }
 // découpe en phrases ce qui est arrivé et pas encore dit (rien après un bloc de code ouvert)
 function parlerLaSuite(tout) {
   let lisible = brut
@@ -602,10 +664,40 @@ function parlerLaSuite(tout) {
 }
 let minuteurParole = 0, voixNaturelle = false
 
-function majEnvoyer() { envoyerBtn.disabled = !(occupe || VOIX.enCours() || saisie.value.trim() || fichiers.length) }
+function majEnvoyer() {
+  envoyerBtn.disabled = !(occupe || VOIX.enCours() || saisie.value.trim() || fichiers.length || selection)
+  corps.classList.toggle('ajout', occupe && !!saisie.value.trim())
+}
+
+// ───────── contexte : la fenêtre que tu regardais et ce que tu y avais sélectionné ─────────
+let fenetreActive = null, selection = null
+const NOMS_APPLIS = { chrome: 'Chrome', msedge: 'Edge', firefox: 'Firefox', code: 'VS Code', winword: 'Word', excel: 'Excel', powerpnt: 'PowerPoint', outlook: 'Outlook', notepad: 'Bloc-notes', explorer: 'Explorateur', discord: 'Discord', acrobat: 'Acrobat', acrord32: 'Acrobat', olk: 'Outlook', whatsapp: 'WhatsApp', telegram: 'Telegram', notion: 'Notion', obsidian: 'Obsidian', slack: 'Slack', spotify: 'Spotify' }
+const nomAppli = p => NOMS_APPLIS[String(p || '').toLowerCase()] || p || 'la fenêtre'
+function poserSelection(sel) {
+  $('#pieces .contexte')?.remove(); selection = sel
+  if (!sel) return majEnvoyer()
+  const el = document.createElement('div'); el.className = 'piece contexte'
+  el.title = sel.texte.length > 600 ? sel.texte.slice(0, 600) + '…' : sel.texte
+  const nom = document.createElement('span'); nom.innerHTML = '<i>✂</i> '; nom.append(nomAppli(sel.programme))
+  const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'Retirer la sélection')
+  x.onclick = () => { poserSelection(null); saisie.focus() }
+  el.append(nom, x); $('#pieces').prepend(el); majEnvoyer()
+}
+B.sur('contexte', c => {
+  fenetreActive = c.titre || c.programme ? { titre: c.titre, programme: c.programme } : null
+  if (c.texte) poserSelection({ texte: c.texte, programme: c.programme, titre: c.titre })
+  for (const f of c.fichiers || []) ajouterFichier(f)
+})
+// ce qui part avec la demande (quelques dizaines de tokens pour la fenêtre ; la sélection seulement si elle est là)
+function blocContexte() {
+  const l = []
+  if (fenetreActive) l.push(`Fenêtre au premier plan quand l'utilisateur a ouvert la barre : « ${fenetreActive.titre} » (${fenetreActive.programme}).`)
+  if (selection) l.push(`Texte qu'il avait sélectionné dans ${nomAppli(selection.programme)} (« ça », « ce texte », « ce mail »… désignent sans doute ceci) :\n<<<\n${selection.texte}\n>>>`)
+  return l.length ? `[Contexte automatique de Hey Claude, à utiliser seulement si la demande s'y rapporte]\n${l.join('\n')}` : ''
+}
 
 // ───────── fichiers glissés dans la barre ─────────
-function viderPieces() { fichiers = []; $('#pieces').innerHTML = ''; majEnvoyer() }
+function viderPieces() { fichiers = []; selection = null; $('#pieces').innerHTML = ''; majEnvoyer() }
 function ajouterFichier(chemin) {
   if (!chemin || fichiers.includes(chemin)) return
   fichiers.push(chemin)
@@ -709,6 +801,7 @@ B.sur('claude', m => {
       montrerReponse(); suivreBas(true); break
     case 'debut':
       if (m.nouvelle) fil.textContent = ''
+      if (m.modele) $('#modele').textContent = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus' }[m.modele] || m.modele
       occupe = true; commente = false; derniereAnnonce = 0; corps.classList.add('occupe'); LOGO.etat('reflexion'); activite('Claude réfléchit…'); penseeEl = null; break
     case 'texte':
       brut += m.t; afficher(); parlerLaSuite(false); commente = true
@@ -725,6 +818,9 @@ B.sur('claude', m => {
       // action non commentée par Claude : une phrase simple, pas plus d'une toutes les 7 s, jamais par-dessus la voix
       if (m.dire && !commente && !VOIX.enCours() && Date.now() - derniereAnnonce > 7000) { VOIX.dire(m.dire); derniereAnnonce = Date.now() }
       commente = false; break
+    case 'file': break
+    case 'fichier': ajouterFichierTour(m.chemin, m.cree); break
+    case 'pris': activite('Claude a pris ton ajout en compte'); break
     case 'statut':
       if (/éco · (sonnet|opus)/.test(m.t)) $('#modele').textContent = m.t.replace(/^éco · /, '').split(' · ')[0]
       break
@@ -736,7 +832,7 @@ B.sur('claude', m => {
       if (!m.arrete) { SONS.reponse(); parlerLaSuite(true) } else toutMontrer()
       if (!VOIX.enCours()) LOGO.etat('repos')
       afficher(); majEnvoyer()
-      if (questionActuelle) B.memoriser({ q: questionActuelle, r: brut, captures: capturesActuelles.map(c => c.fichier) })
+      if (questionActuelle) B.memoriser({ q: questionActuelle, r: brut, captures: capturesActuelles.map(c => c.fichier), fichiers: fichiersActuels })
       break
   }
   majEnvoyer()
@@ -744,8 +840,21 @@ B.sur('claude', m => {
 
 $('#barre').addEventListener('submit', e => {
   e.preventDefault()
-  if (occupe || VOIX.enCours()) { B.arreter(); VOIX.stop(); occupe = false; corps.classList.remove('occupe'); LOGO.etat('repos'); ditJusqua = brut.length; toutMontrer(); majEnvoyer(); return }
-  const t = saisie.value.trim() || (fichiers.length ? 'Regarde ' + (fichiers.length > 1 ? 'ces fichiers.' : 'ce fichier.') : '')
+  // Claude travaille et tu as tapé quelque chose : ça s'ajoute à son travail (comme dans VS Code), rien n'est coupé
+  if (occupe && saisie.value.trim()) {
+    const t = saisie.value.trim()
+    questionActuelle += '\n+ ' + t
+    const a = document.createElement('span'); a.className = 'ajout'; a.textContent = '  ＋ ' + t; $('#question').append(a)
+    SONS.envoyer(); B.demande(t); demandes = [t, ...demandes.filter(x => x !== t)]; rappel = -1
+    ligneJournal('statut', '＋ ' + t); activite('Ajouté : Claude en tient compte dès que possible')
+    saisie.value = ''
+    B.demander({ question: t, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
+    return
+  }
+  // la voix parle encore mais Claude a fini : une nouvelle demande la coupe et part tout de suite
+  if (!occupe && VOIX.enCours() && saisie.value.trim()) { VOIX.stop(); LOGO.etat('repos') }
+  else if (occupe || VOIX.enCours()) { B.arreter(); VOIX.stop(); occupe = false; corps.classList.remove('occupe'); LOGO.etat('repos'); ditJusqua = brut.length; toutMontrer(); majEnvoyer(); return }
+  const t = saisie.value.trim() || (fichiers.length ? 'Regarde ' + (fichiers.length > 1 ? 'ces fichiers.' : 'ce fichier.') : selection ? 'Regarde ce texte.' : '')
   if (!t) return
   if (histoOuvert()) {
     const premier = $('#liste-histo .histo-ligne')
@@ -761,8 +870,8 @@ $('#barre').addEventListener('submit', e => {
   montrerReponse()
   ligneJournal('statut', '— ' + t)
   saisie.value = ''
-  B.demander(fichiers.length ? 'Fichiers joints (chemins) :\n' + fichiers.map(f => '- ' + f).join('\n') + '\n\n' + t : t)
-  viderPieces()
+  B.demander({ question: t, contexte: blocContexte(), fichiers: [...fichiers] })
+  viderPieces(); fenetreActive = null
 })
 saisie.addEventListener('input', () => { majEnvoyer(); rappel = -1; if (histoOuvert()) listeHisto() })
 
@@ -837,7 +946,7 @@ async function chargerConversation(cle) {
   const c = await B.conversation(cle)
   if (!c) return
   viderFil()
-  for (const e of c.echanges) fil.appendChild(echangeEl(e.q, e.r, e.captures))
+  for (const e of c.echanges) fil.appendChild(echangeEl(e.q, e.r, e.captures, e.fichiers))
   brut = ''; ditJusqua = 0; montre = 0; quand = []; afficher()
   saisie.value = ''; journal.textContent = ''
   ouvrirHisto(false); montrerReponse()
@@ -906,11 +1015,26 @@ function montrerReponse() {
   r.classList.remove('cachee'); requestAnimationFrame(() => requestAnimationFrame(() => r.classList.add('visible')))
 }
 B.sur('ouvrir', () => {
-  corps.classList.add('ouvert'); LOGO.ouvrir(); SONS.ouvrir()
+  corps.classList.add('ouvert'); LOGO.ouvrir(); SONS.ouvrir(); B.usage()
   if (brut || occupe || fil.childElementCount) montrerReponse()
   setTimeout(() => saisie.focus(), 60)
 })
 B.sur('fermer', () => { corps.classList.remove('ouvert'); LOGO.ferme(); SONS.fermer() })
+const heure = t => { const d = new Date(t), auj = new Date(); const h = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }); return d.toDateString() === auj.toDateString() ? h : d.toLocaleDateString('fr-FR', { weekday: 'short' }) + ' ' + h }
+B.sur('usage', u => {
+  const j = $('#jauge')
+  if (!u || !u.cinq) return
+  const reste = Math.max(0, 100 - u.cinq.pct)
+  j.classList.remove('inconnue')
+  j.style.setProperty('--jauge', reste > 50 ? '#7BC47F' : reste > 20 ? '#E8A54B' : '#E5604D')
+  j.querySelector('.arc').style.strokeDashoffset = String(66 * (1 - reste / 100))
+  j.querySelector('b').textContent = reste
+  const l = [`Session : ${reste} % restants${u.cinq.reset ? ' (recharge ' + heure(u.cinq.reset) + ')' : ''}`]
+  if (u.semaine) l.push(`Semaine : ${Math.max(0, 100 - u.semaine.pct)} %${u.semaine.reset ? ' (' + heure(u.semaine.reset) + ')' : ''}`)
+  if (u.contexte) l.push(`Conversation : ${Math.round(u.contexte / 1000)} k tokens`)
+  j.dataset.info = l.join(String.fromCharCode(10)); j.setAttribute('aria-label', l.join(', '))
+})
+$('#jauge').onclick = () => { B.usage(); saisie.focus() }
 B.sur('voix-pret', () => corps.classList.remove('qwen-attente'))
 B.config().then(c => {
   corps.classList.toggle('qwen-attente', c.liste.some(v => v.id.startsWith('qwen:')) && !c.qwenPret)

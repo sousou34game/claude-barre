@@ -1,6 +1,6 @@
 {
   "name": "claude-barre",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "private": true,
   "main": "main.js",
   "scripts": {
@@ -22,11 +22,13 @@
       "index.html",
       "voix.py",
       "build/icon.png",
-      "distant.js"
+      "distant.js",
+      "contexte.cs"
     ],
     "asarUnpack": [
       "*.py",
-      "**/*.py"
+      "**/*.py",
+      "*.cs"
     ],
     "extraResources": [
       {

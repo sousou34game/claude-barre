@@ -25,5 +25,8 @@ contextBridge.exposeInMainWorld('barre', {
   annulerVoix: () => ipcRenderer.send('voix-annuler'),
   glisse: v => ipcRenderer.send('glisse', v),
   log: t => ipcRenderer.send('log', t),
+  ouvrirLien: u => ipcRenderer.send('ouvrir-lien', u),
+  usage: () => ipcRenderer.send('usage'),
+  montrerFichier: f => ipcRenderer.send('montrer-fichier', f),
   sur: (canal, f) => ipcRenderer.on(canal, (_, m) => f(m)),
 })

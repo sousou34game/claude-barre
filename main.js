@@ -16,7 +16,7 @@ fs.mkdirSync(DONNEES, { recursive: true })
 // fichiers que Python doit lire hors de l'archive asar
 const HORS_ASAR = DOSSIER.replace(/app\.asar$/, 'app.asar.unpacked')
 const CONFIG = lireConfig()
-const LARGEUR = 760
+const LARGEUR = 880
 let HAUTEUR = 150 // suit le contenu (message « taille » de la page)
 let zone = null
 const JOURNAL = path.join(DONNEES, 'barre.log')
@@ -107,7 +107,50 @@ function cacher() {
   setTimeout(() => { if (!visible) win.hide() }, 320)
 }
 
-function basculer() { visible ? cacher() : montrer() }
+function basculer() { visible ? cacher() : ouvrirAvecContexte() }
+
+// ───────── contexte : la fenêtre que tu regardais + ce que tu y avais sélectionné ─────────
+// La barre apparaît tout de suite sans prendre le focus ; pendant ce temps, l'outil lit la fenêtre au premier plan
+// et sa sélection (Ctrl+C puis presse-papiers remis), puis la barre prend le focus. ~0,3 s.
+let contexteExe = ''
+async function preparerContexte() {
+  const cs = path.join(HORS_ASAR, 'contexte.cs')
+  if (!fs.existsSync(cs)) return
+  const st = fs.statSync(cs)
+  const dos = path.join(DONNEES, 'outils')
+  const exe = path.join(dos, `contexte-${st.size}-${Math.round(st.mtimeMs)}.exe`)
+  if (!fs.existsSync(exe)) {
+    fs.mkdirSync(dos, { recursive: true })
+    for (const f of fs.readdirSync(dos)) if (/^contexte-.*\.exe$/.test(f)) try { fs.unlinkSync(path.join(dos, f)) } catch { /* encore ouvert */ }
+    const csc = path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
+    await new Promise((ok, ko) => execFile(csc, ['-nologo', '-optimize', '-target:winexe', '-codepage:65001', `-out:${exe}`,
+      '-r:System.Windows.Forms.dll', '-r:System.Web.Extensions.dll', cs], { windowsHide: true, timeout: 120000 },
+      (err, out) => err ? ko(new Error(String(out || err).slice(0, 400))) : ok()))
+  }
+  contexteExe = exe
+}
+function lireContexte() {
+  return new Promise(ok => {
+    if (!contexteExe) return ok(null)
+    execFile(contexteExe, CONFIG.lireSelection === false ? [] : ['--selection'], { windowsHide: true, timeout: 1500, encoding: 'utf8', maxBuffer: 16 << 20 },
+      (err, out) => { try { ok(JSON.parse(String(out).trim())) } catch { ok(null) } })
+  })
+}
+async function ouvrirAvecContexte() {
+  if (!contexteExe) return montrer()
+  placer(); visible = true; aEuFocus = false; ouvertA = Date.now()
+  win.showInactive()          // visible tout de suite, mais la fenêtre d'avant garde le focus le temps de lire sa sélection
+  win.webContents.send('ouvrir')
+  const c = await lireContexte()
+  if (c) {
+    const texte = typeof c.texte === 'string' ? c.texte.trim() : ''
+    win.webContents.send('contexte', { titre: c.titre || '', programme: c.programme || '', texte: texte.slice(0, 30000), fichiers: Array.isArray(c.fichiers) ? c.fichiers.slice(0, 20) : [] })
+  }
+  if (!visible) return
+  win.show(); win.focus(); app.focus({ steal: true })
+  coucou()
+  for (const ms of [60, 200, 500]) setTimeout(() => { if (visible && !win.isFocused() && !glisse) { win.focus(); app.focus({ steal: true }) } }, ms)
+}
 
 // ───────── Claude Code (headless, flux JSON) ─────────
 function cheminClaude() {
@@ -136,6 +179,7 @@ const CONSIGNE_VOIX = `Tu es interrogé depuis « Hey Claude » : une barre flot
 - Quand tu pilotes le PC, tu travailles en DUO avec Mini : un petit personnage Claude à l'écran, avec une voix de petite fille, qui fait les clics et les frappes et dit à voix haute ce qu'elle fait avec les vrais mots (« Je clique sur Paramètres », « J'écris bonjour »). Vous êtes deux collègues complices : parle-lui de temps en temps, brièvement et avec chaleur (« Mini, tu peux ouvrir le menu ? », « Bien joué Mini ! »), mais ne décris pas chaque clic, elle le montre déjà. Ne parle jamais à sa place.
 - Création ou amélioration de quelque chose de visible (app, site, jeu, interface, image, 3D) : MONTRE l'avancement. Après chaque étape importante, regarde le résultat en image (capture de la page ou de l'appli, rendu) : chaque image que tu regardes s'affiche dans la barre, sous tes mots. Annonce-le simplement (« Je te montre où j'en suis. »).
 - TESTE TOUJOURS toi-même ce que tu crées ou modifies avant de dire que c'est fini ; ne demande jamais à l'utilisateur de tester à ta place et ne dis jamais « je n'ai pas pu tester » sans avoir tout essayé. Page ou jeu web : lance d'abord le script de vérification de l'atelier (erreurs, débordements, FPS), corrige, recommence. Jeu ou appli interactive : joue-le vraiment. Si le jeu demande de garder des touches appuyées ou des réflexes (conduite, plateforme), écris un petit script qui le pilote dans un navigateur invisible : touches enfoncées pendant une durée, lecture de l'état du jeu (position, score, niveau réussi ou non), et vérifie que chaque niveau est faisable, ni impossible ni trop facile ; au besoin ajoute au jeu un accès discret à son état pour ce test. Appli de bureau : utilise le pilote et regarde le résultat. Dis ensuite simplement ce que tu as testé et ce que ça a donné.
+- Fichier créé ou enregistré autrement qu'avec ton outil d'écriture (vidéo, image, export, rendu, téléchargement…) : termine par une ligne « 📁 C:\\chemin\\complet\\du\\fichier » (l'icône et le chemin sur la MÊME ligne, une ligne par fichier). Ces lignes s'affichent à l'écran, cliquables, mais ne sont pas lues à voix haute : à l'oral, dis juste où c'est en mots simples (« dans tes Vidéos »).
 - Termine par une phrase claire sur le résultat (« Voilà, c'est écrit dans le Bloc-notes. ») et, s'il y a un souci ou une décision à prendre, dis-le simplement.`
 
 let session = { id: null, derniere: 0, conv: null }   // conv = clé de la conversation dans l'historique
@@ -154,29 +198,100 @@ function reglagesMoteur() {
   for (const k of ['econome@mes-plugins', 'econome@claude-barre', 'sculpteur@mes-plugins']) plugins[k] = false
   return JSON.stringify({ enabledPlugins: plugins, modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'medium' }, 'claude-opus-5-5': { effortLevel: 'medium' } } })
 }
-// demande simple (question, réglage, pilotage) → Sonnet ; code, création, projet → Opus
-function choisirModele(texte) {
-  return texte.length > 400 || /\b(code|coder|programme|programmer|script|appli|application|site|jeu|bug|bugs|d[ée]bogue|d[ée]veloppe|projet|fonction|refais|am[ée]liore|construis|cr[ée]e[rz]? (une|un|moi)|modifie le|plugin|3d|blender)\b/i.test(texte) ? 'opus' : 'sonnet'
+// trois niveaux, choisis instantanément (sans appel à un modèle) :
+//  Opus   : code, création ou réparation d'une appli / d'un site / d'un jeu, 3D ;
+//  Haiku  : question courte sans action (savoir, définition, calcul, traduction…) : ~3× moins cher que Sonnet ;
+//  Sonnet : le reste (piloter le PC, chercher, régler, résumer une sélection…).
+// Une conversation passée sur Opus y reste (« ça marche pas », « continue » parlent du travail en cours).
+// limites de mot compatibles avec les accents (le \b de JavaScript ne connaît que l'ASCII)
+const mots = liste => new RegExp(`(?<![\\p{L}\\d_])(?:${liste})(?![\\p{L}\\d_])`, 'iu')
+const RE_CODE = mots(String.raw`code|coder|codes|script|scripts|programmer|bug|bugs|d[ée]bogu\p{L}*|compil\p{L}*|html|css|javascript|typescript|python|node|electron|blender|3d|plugin|api|refactor\p{L}*|git|commit|repo|d[ée]p[ôo]t`)
+const RE_CREER = mots(String.raw`cr[ée]e[rsz]?|fais|faire|fait|d[ée]velopp\p{L}*|construi\p{L}*|refai\p{L}*|am[ée]lior\p{L}*|corrig\p{L}*|modifi\p{L}*|ajout\p{L}*|r[ée]par\p{L}*|g[ée]n[èée]r\p{L}*|programm\p{L}*|code`)
+const RE_OBJET = mots(String.raw`site|sites|appli|applis|application|app|jeu|jeux|page|interface|logiciel|extension|plugin|script|programme|outil|bot|projet|fonctionnalit[ée]s?|bouton|menu|niveau|mod[èe]le|animation`)
+const RE_ACTION = mots(String.raw`ouvr\p{L}*|lanc\p{L}*|ferm\p{L}*|cliqu\p{L}*|mets?|mettre|r[èée]gl\p{L}*|activ\p{L}*|d[ée]sactiv\p{L}*|install\p{L}*|t[ée]l[ée]charg\p{L}*|envoi\p{L}*|envoy\p{L}*|[ée]cri[st]|[ée]crire|tap\p{L}*|cherch\p{L}*|trouv\p{L}*|regard\p{L}*|v[ée]rifi\p{L}*|montr\p{L}*|jou(?:e|es|er|ez)|supprim\p{L}*|d[ée]plac\p{L}*|copi\p{L}*|rang\p{L}*|nettoi\p{L}*|configur\p{L}*|chang\p{L}*|baiss\p{L}*|monte|coupe|red[ée]marr\p{L}*|[ée]tein\p{L}*|rappell?\p{L}*|not(?:e|es|er)|ajout\p{L}*|cr[ée]\p{L}*|fai[st]|faire|lis|lire|r[ée]sum\p{L}*|traduis|[ée]cran|fichier|dossier|mail|message|internet|web|m[ée]t[ée]o|temps|actu\p{L}*|prix|aujourd'hui|demain|cette|ça`)
+function choisirModele(question, opts = {}) {
+  const q = String(question || '')
+  if (opts.avant === 'opus') return 'opus'
+  if (q.length > 600 || RE_CODE.test(q) || (RE_CREER.test(q) && RE_OBJET.test(q))) return 'opus'
+  if (q.length < 180 && !opts.joints && !RE_ACTION.test(q)) return 'haiku'
+  return 'sonnet'
 }
+
+// règles econome (cartes des projets, atelier de scripts, leçons apprises), jointes une fois par conversation
+// à la première demande de code : le plugin complet (routeur, popups) reste coupé, inutile à la voix.
+function reglesEconome() {
+  const base = path.join(os.homedir(), '.claude', 'econome').replace(/\\/g, '/')
+  const lire = f => { try { return fs.readFileSync(path.join(base, f), 'utf8').trim() } catch { return '' } }
+  let index = lire('outils/INDEX.md'); if (index.length > 6000) index = index.slice(0, 6000) + '\n[…index tronqué : lire INDEX.md]'
+  const lecons = lire('lecons.md').split('\n').map(l => l.match(/^- \[global\] \(×?\d*,?\s*[\d-]*\)\s*(.+)$/)).filter(Boolean).map(m => '- ' + m[1].trim()).join('\n')
+  if (!fs.existsSync(path.join(base, 'cartes')) && !index && !lecons) return ''
+  return `<econome>
+Règles de travail pour cette tâche de code (plugin econome) :
+- Cartes de code : ${base}/cartes/<nom-du-dossier-projet>.md liste fichiers, sections, fonctions et ids HTML avec numéros de ligne exacts. Avant d'explorer un projet, lis sa carte, puis ne lis que les lignes utiles (offset/limit).
+- Repère avec Grep ; ne relis jamais un fichier déjà lu s'il n'a pas changé.
+- Vérifie d'abord en texte (erreurs console, tailles, état) ; une capture seulement pour juger ce qui demande vraiment des yeux.
+- Regroupe les étapes mécaniques dans un seul script ou une seule commande.
+- Atelier : ${base}/outils contient des scripts réutilisables (index ci-dessous) ; réutilise-les plutôt que de les réécrire, lance-les avec leur chemin complet.
+${index ? `<atelier_index>\n${index}\n</atelier_index>\n` : ''}${lecons ? `Leçons apprises avec l'utilisateur (applique-les) :\n${lecons}\n` : ''}</econome>`
+}
+
+// limites d'utilisation (session de 5 h, semaine) : lues dans le flux de Claude Code, ou au besoin sur le compte
+let usage = { cinq: null, semaine: null, maj: 0 }, contexteTokens = 0
+function majUsage(rl) {
+  const w = (rl && rl.unifiedWindows) || {}
+  const lire = (x, def) => x && typeof x.utilization === 'number' ? { pct: Math.round(x.utilization * 100), reset: (x.resetsAt || 0) * 1000 } : def
+  usage = { cinq: lire(w.five_hour, usage.cinq), semaine: lire(w.seven_day, usage.semaine), maj: Date.now() }
+  envoyerUsage()
+}
+function envoyerUsage() { if (win && !win.isDestroyed()) win.webContents.send('usage', { ...usage, contexte: contexteTokens }) }
+async function lireUsageCompte() {
+  if (Date.now() - usage.maj < 3 * 60000) return envoyerUsage()
+  try {
+    const cred = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', '.credentials.json'), 'utf8')).claudeAiOauth
+    if (!cred || !cred.accessToken) return
+    const r = await fetch('https://api.anthropic.com/api/oauth/usage', { headers: { Authorization: 'Bearer ' + cred.accessToken, 'anthropic-beta': 'oauth-2025-04-20' }, signal: AbortSignal.timeout(8000) })
+    if (!r.ok) return
+    const j = await r.json()
+    const lire = x => x && typeof x.utilization === 'number' ? { pct: Math.round(x.utilization), reset: Date.parse(x.resets_at) || 0 } : null
+    usage = { cinq: lire(j.five_hour) || usage.cinq, semaine: lire(j.seven_day) || usage.semaine, maj: Date.now() }
+    envoyerUsage()
+  } catch { /* hors ligne : on garde la dernière valeur */ }
+}
+
 function lancerMoteur(reprise) {
-  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages',
     '--permission-mode', 'bypassPermissions', '--append-system-prompt', CONSIGNE_VOIX,
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', reglagesMoteur(), '--model', 'sonnet']
   if (reprise) args.push('--resume', reprise)
   let p
   try { p = spawn(cheminClaude(), args, { cwd: CONFIG.dossierTravail, windowsHide: true, env: { ...process.env, CLAUDE_BARRE: '1' } }) }
   catch (err) { noter('moteur : ' + err); return null }
-  const m = { p, session: reprise || null, modele: 'sonnet', enCours: false, erreurs: '' }
+  // conv : ce qu'on sait de la conversation (dernier modèle, règles econome déjà jointes), gardé si le moteur est relancé
+  const m = { p, session: reprise || null, modele: 'sonnet', enCours: false, erreurs: '', envoyes: 0, consommes: 0, conv: (reprise && convEtat[reprise]) || {} }
   moteur = m
   p.stderr.on('data', d => { m.erreurs = (m.erreurs + d).slice(-2000) })
   p.stdin.on('error', () => { /* processus mort : géré à la fermeture */ })
   readline.createInterface({ input: p.stdout }).on('line', ligne => {
     let j
     try { j = JSON.parse(ligne) } catch { return }
-    if (j.session_id) m.session = j.session_id
+    if (j.session_id) { m.session = j.session_id; convEtat[j.session_id] = m.conv }
+    if (j.type === 'rate_limit_event') { majUsage(j.rate_limit_info); return }
     if (moteur !== m || !m.enCours) return
+    clearTimeout(m.attenteSuite)
+    // nos messages reviennent en écho quand Claude les prend (au début du tour, ou en cours de tour s'ils ont été ajoutés)
+    if (j.type === 'user' && !j.parent_tool_use_id && (typeof j.message?.content === 'string' || (Array.isArray(j.message?.content) && !j.message.content.some(b => b.type === 'tool_result')))) {
+      m.consommes++; if (m.consommes > 1) envoyer({ k: 'pris' })
+      return
+    }
+    if (j.type === 'assistant' && !j.parent_tool_use_id && j.message?.usage) {
+      const u = j.message.usage; contexteTokens = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0)
+    }
     traiter(j)
-    if (j.type === 'result') finTour(m, 0)
+    if (j.type === 'result') {
+      // un message ajouté pendant le travail et pas encore pris : Claude enchaîne un tour de plus
+      if (m.consommes < m.envoyes) { envoyer({ k: 'bloc' }); m.attenteSuite = setTimeout(() => finTour(m, 0), 8000) }
+      else finTour(m, 0)
+    }
   })
   p.on('close', code => {
     if (m.enCours) { if (!finRecue) envoyer({ k: 'erreur', t: m.erreurs.trim().split('\n').pop() || `Claude s'est arrêté (code ${code})` }); finTour(m, code) }
@@ -195,7 +310,24 @@ function tuerMoteur() {
   moteur = null
   if (m && m.p && m.p.pid) { m.enCours = false; execFile('taskkill', ['/pid', String(m.p.pid), '/T', '/F'], () => {}) }
 }
-function demander(texte) {
+// une demande : texte simple (mobile) ou { question, contexte, fichiers } (barre)
+const convEtat = {}
+function demander(entree) {
+  const d = typeof entree === 'string' ? { question: entree } : (entree || {})
+  const question = String(d.question || '').trim()
+  const fichiers = Array.isArray(d.fichiers) ? d.fichiers.filter(f => typeof f === 'string') : []
+  let texte = question
+  if (fichiers.length) texte = 'Fichiers joints (chemins) :\n' + fichiers.map(f => '- ' + f).join('\n') + '\n\n' + texte
+  if (d.contexte) texte = d.contexte + '\n\n' + texte
+  if (!texte) return
+  // Claude travaille déjà : le message s'ajoute à la file (comme dans VS Code) au lieu de tout couper
+  if (occupe && moteur && moteur.enCours && moteur.p.exitCode === null) {
+    moteur.envoyes++
+    noter(`ajout en cours de travail : ${question.slice(0, 80)}`)
+    moteur.p.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: texte } }) + '\n')
+    envoyer({ k: 'file', t: question })
+    return
+  }
   if (occupe) arreter()
   const maintenant = Date.now()
   if (maintenant - session.derniere > CONFIG.nouvelleConversationApresMin * 60000) { session.id = null; session.conv = null }
@@ -204,15 +336,19 @@ function demander(texte) {
   if (!moteur || (moteur.session || null) !== (session.id || null) || moteur.p.exitCode !== null) { tuerMoteur(); lancerMoteur(session.id) }
   if (!moteur) { envoyer({ k: 'erreur', t: 'Claude Code introuvable' }); return }
   const m = moteur
-  const modele = choisirModele(texte)
+  const modele = choisirModele(question, { avant: m.conv.modele, joints: fichiers.length > 0 })
+  m.conv.modele = modele
+  // première demande de code de la conversation : les règles econome (cartes, atelier, leçons) partent avec
+  if (modele === 'opus' && !m.conv.econome) { const r = reglesEconome(); if (r) texte = r + '\n\n' + texte; m.conv.econome = true }
   if (modele !== m.modele) { m.modele = modele; m.p.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'm' + maintenant, request: { subtype: 'set_model', model: modele } }) + '\n') }
-  noter(`demande (${modele}) : ${texte.slice(0, 80)}`)
-  occupe = true; m.enCours = true; finRecue = false
-  envoyer({ k: 'debut', nouvelle: !session.id })
+  noter(`demande (${modele}) : ${question.slice(0, 80)}`)
+  occupe = true; m.enCours = true; finRecue = false; m.envoyes = 1; m.consommes = 0
+  envoyer({ k: 'debut', nouvelle: !session.id, modele })
   m.p.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: texte } }) + '\n')
 }
 function finTour(m, code) {
   if (!m.enCours) return
+  clearTimeout(m.attenteSuite)
   m.enCours = false
   occupe = false
   noter(`claude fini code=${code} session=${session.id}`)
@@ -247,6 +383,9 @@ function traiter(j) {
   }
   if (j.type === 'assistant') {
     for (const b of j.message.content || []) {
+      // fichiers écrits : affichés à la fin de la réponse avec leur emplacement (un clic ouvre l'Explorateur dessus)
+      if (b.type === 'tool_use' && /^(Write|Edit|MultiEdit|NotebookEdit)$/.test(b.name) && typeof (b.input || {}).file_path === 'string')
+        envoyer({ k: 'fichier', chemin: path.resolve(CONFIG.dossierTravail, b.input.file_path), cree: b.name === 'Write' && !fs.existsSync(path.resolve(CONFIG.dossierTravail, b.input.file_path)) })
       if (b.type === 'tool_use') envoyer({ k: 'outil', t: (sous ? '↳ ' : '') + libelle(b.name, b.input || {}), dire: phraseOrale(b.name, b.input || {}) })
       // un sous-agent n'envoie pas toujours de flux partiel : son texte complet va au raisonnement
       if (sous && b.type === 'text' && b.text) envoyer({ k: 'pensee', t: '\n' + b.text + '\n' })
@@ -304,7 +443,7 @@ function memoriser(e) {
   if (!c) { c = { cle: session.id, titre: e.q.slice(0, 90), cree: Date.now(), echanges: [] }; session.conv = c.cle } else histo.conversations.splice(histo.conversations.indexOf(c), 1)
   histo.conversations.unshift(c)
   c.reprise = session.id; c.maj = Date.now()
-  c.echanges.push({ q: e.q, r: String(e.r || '').slice(0, 20000), captures: (e.captures || []).filter(f => typeof f === 'string').slice(0, 30), t: Date.now() })
+  c.echanges.push({ q: e.q, r: String(e.r || '').slice(0, 20000), fichiers: (Array.isArray(e.fichiers) ? e.fichiers : []).filter(f => f && typeof f.chemin === 'string').slice(0, 40).map(f => ({ chemin: f.chemin, cree: !!f.cree })), captures: (e.captures || []).filter(f => typeof f === 'string').slice(0, 30), t: Date.now() })
   if (c.echanges.length > 60) c.echanges.splice(0, c.echanges.length - 60)
   histo.conversations = histo.conversations.slice(0, 150)
   sauverHisto()
@@ -437,6 +576,14 @@ ipcMain.on('taille', (_, h) => {
   if (b.height !== HAUTEUR) win.setBounds({ x: b.x, y: Math.round(zone.y + zone.height - HAUTEUR), width: LARGEUR, height: HAUTEUR })
 })
 ipcMain.on('demander', (_, t) => demander(t))
+ipcMain.on('ouvrir-lien', (_, u) => { if (typeof u === 'string' && /^https?:\/\//i.test(u)) shell.openExternal(u) })
+ipcMain.on('usage', () => { lireUsageCompte() })
+// montrer un fichier : l'Explorateur s'ouvre dessus (jamais d'exécution) ; un dossier s'ouvre tel quel
+ipcMain.on('montrer-fichier', (_, f) => {
+  if (typeof f !== 'string' || !f) return
+  const c = path.resolve(CONFIG.dossierTravail, f.trim().replace(/^["']|["']$/g, ''))
+  try { if (fs.statSync(c).isDirectory()) shell.openPath(c); else shell.showItemInFolder(c) } catch { if (fs.existsSync(path.dirname(c))) shell.openPath(path.dirname(c)) }
+})
 // image collée dans la barre (Ctrl+V) : enregistrée en PNG, son chemin est joint à la demande
 ipcMain.handle('coller-image', (_, octets) => {
   const dossier = path.join(DONNEES, 'collages'); fs.mkdirSync(dossier, { recursive: true })
@@ -458,7 +605,7 @@ ipcMain.handle('conversation', (_, cle) => {
   const c = histo.conversations.find(x => x.cle === cle)
   if (!c) return null
   arreter(); session.conv = c.cle; session.id = c.reprise || c.cle; session.derniere = Date.now(); prechauffer()
-  return { titre: c.titre, echanges: c.echanges.map(e => ({ q: e.q, r: e.r, captures: e.captures.filter(f => fs.existsSync(f)).map(f => { try { return { src: vignette(nativeImage.createFromPath(f)), fichier: f } } catch { return null } }).filter(Boolean) })) }
+  return { titre: c.titre, echanges: c.echanges.map(e => ({ q: e.q, r: e.r, fichiers: e.fichiers || [], captures: e.captures.filter(f => fs.existsSync(f)).map(f => { try { return { src: vignette(nativeImage.createFromPath(f)), fichier: f } } catch { return null } }).filter(Boolean) })) }
 })
 ipcMain.on('ouvrir-capture', (_, f) => { if (typeof f === 'string' && path.resolve(f).startsWith(path.resolve(CAPTURES))) shell.openPath(f) })
 ipcMain.on('cacher', () => cacher())
@@ -485,7 +632,7 @@ app.whenReady().then(() => {
   try {
     distant = require('./distant').demarrer({ dossier: DOSSIER, donnees: DONNEES, config: CONFIG, sauverConfig, noter,
       surQuitter: f => app.on('will-quit', f),
-      demander: t => { if (occupe) arreter(); demander(t) }, arreter: () => { arreter(); envoyer({ k: 'fin', arrete: true }) },
+      demander: t => demander(t), arreter: () => { arreter(); envoyer({ k: 'fin', arrete: true }) },
       nouvelle: () => { arreter(); session.id = null; session.conv = null; prechauffer() } })
   } catch (e) { noter('distant : ' + e) }
   lancerMoteur(null)   // Claude déjà prêt pour la 1re demande
@@ -511,6 +658,7 @@ app.whenReady().then(() => {
   demarrageAuto()
   nettoyerCaptures()
   preparerPerso().catch(err => noter('personnage : ' + err))
+  preparerContexte().catch(err => noter('contexte : ' + err))
   if (process.argv.includes('--ouvrir')) win.webContents.once('did-finish-load', () => setTimeout(montrer, 300))
 })
 // ───────── à l'ouverture (Ctrl+Espace) : le petit personnage Claude (overlay du plugin pilote) sort de la barre et dit « Hey ! » ─────────
