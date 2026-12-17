@@ -311,6 +311,7 @@ struct Dictee {
     n: u64,
     attente: HashMap<u64, std::sync::mpsc::Sender<Value>>,
 }
+static DERNIERE_DICTEE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DICTEE: LazyLock<Mutex<Dictee>> = LazyLock::new(|| Mutex::new(Dictee { enfant: None, entree: None, n: 0, attente: HashMap::new() }));
 
 fn serveur_dictee(d: &mut Dictee) -> bool {
@@ -324,6 +325,22 @@ fn serveur_dictee(d: &mut Dictee) -> bool {
     d.entree = enfant.stdin.take();
     let sortie = enfant.stdout.take().unwrap();
     d.enfant = Some(enfant);
+    DERNIERE_DICTEE.store(maintenant_ms(), std::sync::atomic::Ordering::SeqCst);
+    // le modèle Whisper pèse ~2 Go : on le décharge dès qu'on ne dicte plus depuis 60 s
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(10));
+        let mut d = DICTEE.lock().unwrap();
+        if d.enfant.is_none() {
+            break;
+        }
+        if d.attente.is_empty() && maintenant_ms().saturating_sub(DERNIERE_DICTEE.load(std::sync::atomic::Ordering::SeqCst)) > 60_000 {
+            if let Some(mut e) = d.enfant.take() {
+                let _ = e.kill();
+            }
+            d.entree = None;
+            break;
+        }
+    });
     std::thread::spawn(move || {
         for l in BufReader::new(sortie).lines().map_while(Result::ok) {
             if let Ok(r) = serde_json::from_str::<Value>(&l) {
@@ -373,6 +390,7 @@ fn dicter(id: String) {
             }
         }
         let r = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(json!({ "erreur": "la dictée a pris trop de temps" }));
+        DERNIERE_DICTEE.store(maintenant_ms(), std::sync::atomic::Ordering::SeqCst);
         let _ = std::fs::remove_file(&f);
         Ok(r)
     })();

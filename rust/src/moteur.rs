@@ -1,5 +1,5 @@
-// Claude Code en mode headless : UN processus gardé ouvert et prêt (stream-json en entrée et en sortie),
-// la réponse part à la page (et au téléphone) au fil de l'eau.
+﻿// Claude Code en mode headless : UN processus gardÃ© ouvert et prÃªt (stream-json en entrÃ©e et en sortie),
+// la rÃ©ponse part Ã  la page (et au tÃ©lÃ©phone) au fil de l'eau.
 use crate::outils::*;
 use crate::{emettre, envoyer, VISIBLE};
 use base64::Engine;
@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{ChildStdin, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -89,8 +89,8 @@ fn captures_dossier() -> PathBuf {
     DONNEES.join("captures")
 }
 
-// ───────── réglages du moteur ─────────
-// seuls les plugins utiles à la barre (pilote) sont chargés, sans serveurs MCP : démarrage rapide
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€ rÃ©glages du moteur â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// seuls les plugins utiles Ã  la barre (pilote) sont chargÃ©s, sans serveurs MCP : dÃ©marrage rapide
 fn reglages_moteur() -> String {
     let mut plugins = serde_json::Map::new();
     if let Ok(t) = std::fs::read_to_string(accueil().join(".claude").join("settings.json")) {
@@ -108,16 +108,16 @@ fn reglages_moteur() -> String {
     json!({ "enabledPlugins": plugins, "modelSettings": { "claude-sonnet-5-5": { "effortLevel": "medium" }, "claude-opus-5-5": { "effortLevel": "medium" } } }).to_string()
 }
 
-// trois niveaux, choisis instantanément (sans appel à un modèle) :
-//  Opus : code, création ou réparation d'une appli / d'un site / d'un jeu, 3D ;
-//  Haiku : question courte sans action ; Sonnet : le reste. Une conversation passée sur Opus y reste.
+// trois niveaux, choisis instantanÃ©ment (sans appel Ã  un modÃ¨le) :
+//  Opus : code, crÃ©ation ou rÃ©paration d'une appli / d'un site / d'un jeu, 3D ;
+//  Haiku : question courte sans action ; Sonnet : le reste. Une conversation passÃ©e sur Opus y reste.
 fn mots(liste: &str) -> Regex {
     Regex::new(&format!(r"(?iu)(?:^|[^\p{{L}}\d_])(?:{})(?:$|[^\p{{L}}\d_])", liste)).unwrap()
 }
-static RE_CODE: LazyLock<Regex> = LazyLock::new(|| mots(r"code|coder|codes|script|scripts|programmer|bug|bugs|d[ée]bogu\p{L}*|compil\p{L}*|html|css|javascript|typescript|python|node|electron|rust|tauri|blender|3d|plugin|api|refactor\p{L}*|git|commit|repo|d[ée]p[ôo]t"));
-static RE_CREER: LazyLock<Regex> = LazyLock::new(|| mots(r"cr[ée]e[rsz]?|fais|faire|fait|d[ée]velopp\p{L}*|construi\p{L}*|refai\p{L}*|am[ée]lior\p{L}*|corrig\p{L}*|modifi\p{L}*|ajout\p{L}*|r[ée]par\p{L}*|g[ée]n[èée]r\p{L}*|programm\p{L}*|code"));
-static RE_OBJET: LazyLock<Regex> = LazyLock::new(|| mots(r"site|sites|appli|applis|application|app|jeu|jeux|page|interface|logiciel|extension|plugin|script|programme|outil|bot|projet|fonctionnalit[ée]s?|bouton|menu|niveau|mod[èe]le|animation"));
-static RE_ACTION: LazyLock<Regex> = LazyLock::new(|| mots(r"ouvr\p{L}*|lanc\p{L}*|ferm\p{L}*|cliqu\p{L}*|mets?|mettre|r[èée]gl\p{L}*|activ\p{L}*|d[ée]sactiv\p{L}*|install\p{L}*|t[ée]l[ée]charg\p{L}*|envoi\p{L}*|envoy\p{L}*|[ée]cri[st]|[ée]crire|tap\p{L}*|cherch\p{L}*|trouv\p{L}*|regard\p{L}*|v[ée]rifi\p{L}*|montr\p{L}*|jou(?:e|es|er|ez)|supprim\p{L}*|d[ée]plac\p{L}*|copi\p{L}*|rang\p{L}*|nettoi\p{L}*|configur\p{L}*|chang\p{L}*|baiss\p{L}*|monte|coupe|red[ée]marr\p{L}*|[ée]tein\p{L}*|rappell?\p{L}*|not(?:e|es|er)|ajout\p{L}*|cr[ée]\p{L}*|fai[st]|faire|lis|lire|r[ée]sum\p{L}*|traduis|[ée]cran|fichier|dossier|mail|message|internet|web|m[ée]t[ée]o|temps|actu\p{L}*|prix|aujourd'hui|demain|cette|ça"));
+static RE_CODE: LazyLock<Regex> = LazyLock::new(|| mots(r"code|coder|codes|script|scripts|programmer|bug|bugs|d[Ã©e]bogu\p{L}*|compil\p{L}*|html|css|javascript|typescript|python|node|electron|rust|tauri|blender|3d|plugin|api|refactor\p{L}*|git|commit|repo|d[Ã©e]p[Ã´o]t"));
+static RE_CREER: LazyLock<Regex> = LazyLock::new(|| mots(r"cr[Ã©e]e[rsz]?|fais|faire|fait|d[Ã©e]velopp\p{L}*|construi\p{L}*|refai\p{L}*|am[Ã©e]lior\p{L}*|corrig\p{L}*|modifi\p{L}*|ajout\p{L}*|r[Ã©e]par\p{L}*|g[Ã©e]n[Ã¨Ã©e]r\p{L}*|programm\p{L}*|code"));
+static RE_OBJET: LazyLock<Regex> = LazyLock::new(|| mots(r"site|sites|appli|applis|application|app|jeu|jeux|page|interface|logiciel|extension|plugin|script|programme|outil|bot|projet|fonctionnalit[Ã©e]s?|bouton|menu|niveau|mod[Ã¨e]le|animation"));
+static RE_ACTION: LazyLock<Regex> = LazyLock::new(|| mots(r"ouvr\p{L}*|lanc\p{L}*|ferm\p{L}*|cliqu\p{L}*|mets?|mettre|r[Ã¨Ã©e]gl\p{L}*|activ\p{L}*|d[Ã©e]sactiv\p{L}*|install\p{L}*|t[Ã©e]l[Ã©e]charg\p{L}*|envoi\p{L}*|envoy\p{L}*|[Ã©e]cri[st]|[Ã©e]crire|tap\p{L}*|cherch\p{L}*|trouv\p{L}*|regard\p{L}*|v[Ã©e]rifi\p{L}*|montr\p{L}*|jou(?:e|es|er|ez)|supprim\p{L}*|d[Ã©e]plac\p{L}*|copi\p{L}*|rang\p{L}*|nettoi\p{L}*|configur\p{L}*|chang\p{L}*|baiss\p{L}*|monte|coupe|red[Ã©e]marr\p{L}*|[Ã©e]tein\p{L}*|rappell?\p{L}*|not(?:e|es|er)|ajout\p{L}*|cr[Ã©e]\p{L}*|fai[st]|faire|lis|lire|r[Ã©e]sum\p{L}*|traduis|[Ã©e]cran|fichier|dossier|mail|message|internet|web|m[Ã©e]t[Ã©e]o|temps|actu\p{L}*|prix|aujourd'hui|demain|cette|Ã§a"));
 
 fn choisir_modele(q: &str, avant: Option<&str>, joints: bool) -> &'static str {
     if avant == Some("opus") {
@@ -133,31 +133,31 @@ fn choisir_modele(q: &str, avant: Option<&str>, joints: bool) -> &'static str {
     "sonnet"
 }
 
-// règles econome (cartes, atelier, leçons) jointes une fois par conversation à la première demande de code
+// rÃ¨gles econome (cartes, atelier, leÃ§ons) jointes une fois par conversation Ã  la premiÃ¨re demande de code
 fn regles_econome() -> String {
     let base = accueil().join(".claude").join("econome");
     let b = base.to_string_lossy().replace('\\', "/");
     let lire = |f: &str| std::fs::read_to_string(base.join(f)).map(|t| t.trim().to_string()).unwrap_or_default();
     let mut index = lire("outils/INDEX.md");
     if index.chars().count() > 6000 {
-        index = index.chars().take(6000).collect::<String>() + "\n[…index tronqué : lire INDEX.md]";
+        index = index.chars().take(6000).collect::<String>() + "\n[â€¦index tronquÃ© : lire INDEX.md]";
     }
-    let re = Regex::new(r"^- \[global\] \(×?\d*,?\s*[\d-]*\)\s*(.+)$").unwrap();
+    let re = Regex::new(r"^- \[global\] \(Ã—?\d*,?\s*[\d-]*\)\s*(.+)$").unwrap();
     let lecons: Vec<String> = lire("lecons.md").lines().filter_map(|l| re.captures(l).map(|c| format!("- {}", c[1].trim()))).collect();
     if !base.join("cartes").exists() && index.is_empty() && lecons.is_empty() {
         return String::new();
     }
-    let mut s = format!("<econome>\nRègles de travail pour cette tâche de code (plugin econome) :\n- Cartes de code : {b}/cartes/<nom-du-dossier-projet>.md liste fichiers, sections, fonctions et ids HTML avec numéros de ligne exacts. Avant d'explorer un projet, lis sa carte, puis ne lis que les lignes utiles (offset/limit).\n- Repère avec Grep ; ne relis jamais un fichier déjà lu s'il n'a pas changé.\n- Vérifie d'abord en texte (erreurs console, tailles, état) ; une capture seulement pour juger ce qui demande vraiment des yeux.\n- Regroupe les étapes mécaniques dans un seul script ou une seule commande.\n- Atelier : {b}/outils contient des scripts réutilisables (index ci-dessous) ; réutilise-les plutôt que de les réécrire, lance-les avec leur chemin complet.\n");
+    let mut s = format!("<econome>\nRÃ¨gles de travail pour cette tÃ¢che de code (plugin econome) :\n- Cartes de code : {b}/cartes/<nom-du-dossier-projet>.md liste fichiers, sections, fonctions et ids HTML avec numÃ©ros de ligne exacts. Avant d'explorer un projet, lis sa carte, puis ne lis que les lignes utiles (offset/limit).\n- RepÃ¨re avec Grep ; ne relis jamais un fichier dÃ©jÃ  lu s'il n'a pas changÃ©.\n- VÃ©rifie d'abord en texte (erreurs console, tailles, Ã©tat) ; une capture seulement pour juger ce qui demande vraiment des yeux.\n- Regroupe les Ã©tapes mÃ©caniques dans un seul script ou une seule commande.\n- Atelier : {b}/outils contient des scripts rÃ©utilisables (index ci-dessous) ; rÃ©utilise-les plutÃ´t que de les rÃ©Ã©crire, lance-les avec leur chemin complet.\n");
     if !index.is_empty() {
         s += &format!("<atelier_index>\n{}\n</atelier_index>\n", index);
     }
     if !lecons.is_empty() {
-        s += &format!("Leçons apprises avec l'utilisateur (applique-les) :\n{}\n", lecons.join("\n"));
+        s += &format!("LeÃ§ons apprises avec l'utilisateur (applique-les) :\n{}\n", lecons.join("\n"));
     }
     s + "</econome>"
 }
 
-// ───────── limites d'utilisation (session de 5 h, semaine) ─────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€ limites d'utilisation (session de 5 h, semaine) â”€â”€â”€â”€â”€â”€â”€â”€â”€
 fn maj_usage(e: &mut Etat, rl: &Value) {
     let w = &rl["unifiedWindows"];
     let lire = |x: &Value, def: &Value| {
@@ -181,7 +181,7 @@ fn envoyer_usage(e: &Etat) {
     m["k"] = json!("usage");
     crate::distant::diffuser(&m);
 }
-/// Limites lues sur le compte Claude (quand le flux n'en a pas donné depuis 3 min).
+/// Limites lues sur le compte Claude (quand le flux n'en a pas donnÃ© depuis 3 min).
 pub fn lire_usage_compte() {
     {
         let e = ETAT.lock().unwrap();
@@ -214,7 +214,7 @@ pub fn lire_usage_compte() {
     });
 }
 
-// ───────── processus Claude Code ─────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€ processus Claude Code â”€â”€â”€â”€â”€â”€â”€â”€â”€
 fn lancer_moteur(e: &mut Etat, reprise: Option<String>) -> bool {
     if e.quitter || !crate::installation::CONNECTE.load(Ordering::SeqCst) {
         return false;
@@ -320,7 +320,7 @@ fn ligne_moteur(id: u64, j: Value) {
     let m = e.moteur.as_mut().unwrap();
     m.attente += 1;
     let sans_parent = j["parent_tool_use_id"].is_null();
-    // nos messages reviennent en écho quand Claude les prend (au début du tour, ou en cours de tour s'ils ont été ajoutés)
+    // nos messages reviennent en Ã©cho quand Claude les prend (au dÃ©but du tour, ou en cours de tour s'ils ont Ã©tÃ© ajoutÃ©s)
     if j["type"] == "user" && sans_parent {
         let c = &j["message"]["content"];
         let echo = c.is_string() || c.as_array().map(|a| !a.iter().any(|b| b["type"] == "tool_result")).unwrap_or(false);
@@ -341,7 +341,7 @@ fn ligne_moteur(id: u64, j: Value) {
     traiter(e, &j);
     if j["type"] == "result" {
         let m = e.moteur.as_mut().unwrap();
-        // un message ajouté pendant le travail et pas encore pris : Claude enchaîne un tour de plus
+        // un message ajoutÃ© pendant le travail et pas encore pris : Claude enchaÃ®ne un tour de plus
         if m.consommes < m.envoyes {
             envoyer(json!({ "k": "bloc" }));
             let attente = m.attente;
@@ -368,18 +368,18 @@ fn fin_moteur(id: u64, code: i32) {
     let derniere = m.erreurs.lock().unwrap().trim().lines().last().unwrap_or("").to_string();
     if m.en_cours {
         if !e.fin_recue {
-            envoyer(json!({ "k": "erreur", "t": if derniere.is_empty() { format!("Claude s'est arrêté (code {})", code) } else { derniere.clone() } }));
+            envoyer(json!({ "k": "erreur", "t": if derniere.is_empty() { format!("Claude s'est arrÃªtÃ© (code {})", code) } else { derniere.clone() } }));
         }
         fin_tour(&mut e, code);
     }
     e.moteur.as_mut().unwrap().mort = true;
     e.moteur = None;
-    noter(format!("moteur arrêté (code {}) {}", code, derniere.chars().take(200).collect::<String>()));
-    // un moteur qui meurt tout de suite plusieurs fois : on arrête de le relancer en boucle
+    noter(format!("moteur arrÃªtÃ© (code {}) {}", code, derniere.chars().take(200).collect::<String>()));
+    // un moteur qui meurt tout de suite plusieurs fois : on arrÃªte de le relancer en boucle
     e.echecs_rapides = if vecu < 8000 { e.echecs_rapides + 1 } else { 0 };
     if e.quitter || e.echecs_rapides >= 4 {
         if e.echecs_rapides >= 4 {
-            noter("moteur : trop d'échecs de suite, relance à la prochaine demande");
+            noter("moteur : trop d'Ã©checs de suite, relance Ã  la prochaine demande");
         }
         return;
     }
@@ -401,7 +401,7 @@ fn tuer_moteur(e: &mut Etat) {
     }
 }
 
-/// conversation changée (nouvelle, historique) : le moteur chaud suit tout de suite
+/// conversation changÃ©e (nouvelle, historique) : le moteur chaud suit tout de suite
 pub fn prechauffer(e: &mut Etat) {
     if e.occupe || e.quitter {
         return;
@@ -414,11 +414,56 @@ pub fn prechauffer(e: &mut Etat) {
     }
 }
 
+/// derniÃ¨re fois que Claude Code a servi (demande, fin de rÃ©ponse, ouverture de la barre)
+static ACTIVITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static VEILLE_LANCEE: AtomicBool = AtomicBool::new(false);
+const VEILLE_APRES_MS: u64 = 5 * 60 * 1000;
+
 pub fn demarrer_moteur() {
-    let mut e = ETAT.lock().unwrap();
-    if e.moteur.is_none() {
-        lancer_moteur(&mut e, None);
+    ACTIVITE.store(maintenant_ms(), Ordering::SeqCst);
+    {
+        let mut e = ETAT.lock().unwrap();
+        if e.moteur.is_none() {
+            lancer_moteur(&mut e, None);
+        }
     }
+    // Claude Code (~300 Mo) est mis en veille quand il ne sert pas ; il se rÃ©veille Ã  l'ouverture de la barre
+    if !VEILLE_LANCEE.swap(true, Ordering::SeqCst) {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(30));
+            let mut e = ETAT.lock().unwrap();
+            if e.quitter {
+                break;
+            }
+            let inactif = maintenant_ms().saturating_sub(ACTIVITE.load(Ordering::SeqCst)) > VEILLE_APRES_MS;
+            if e.moteur.is_some() && !e.occupe && !VISIBLE.load(Ordering::SeqCst) && inactif {
+                tuer_moteur(&mut e);
+                noter("moteur en veille (inactif)");
+            }
+        });
+    }
+}
+
+/// la barre s'ouvre : Claude Code se relance pendant que tu Ã©cris (prÃªt quand tu valides)
+pub fn reveiller() {
+    ACTIVITE.store(maintenant_ms(), Ordering::SeqCst);
+    if !crate::installation::CONNECTE.load(Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut e = ETAT.lock().unwrap();
+        if e.moteur.is_none() && !e.quitter && !e.occupe {
+            // conversation expirÃ©e : on repart sur une neuve, comme le fera la demande
+            let expire = (conf_num("nouvelleConversationApresMin", 30.0) * 60000.0) as u64;
+            if maintenant_ms().saturating_sub(e.session_derniere) > expire {
+                e.session_id = None;
+                e.session_conv = None;
+            }
+            let s = e.session_id.clone();
+            lancer_moteur(&mut e, s);
+            noter("moteur rÃ©veillÃ©");
+        }
+    });
 }
 
 /// Une demande : texte simple (mobile) ou { question, contexte, fichiers, mobile }.
@@ -443,10 +488,11 @@ pub fn demander(entree: Value) {
     if texte.trim().is_empty() {
         return;
     }
+    ACTIVITE.store(maintenant_ms(), Ordering::SeqCst);
     let mut g = ETAT.lock().unwrap();
     let e = &mut *g;
     e.echecs_rapides = 0;
-    // Claude travaille déjà : le message s'ajoute à la file au lieu de tout couper
+    // Claude travaille dÃ©jÃ  : le message s'ajoute Ã  la file au lieu de tout couper
     if e.occupe {
         if let Some(m) = e.moteur.as_mut() {
             if m.en_cours && !m.mort {
@@ -473,7 +519,7 @@ pub fn demander(entree: Value) {
         lancer_moteur(e, s);
     }
     let Some(m) = e.moteur.as_mut() else {
-        envoyer(json!({ "k": "erreur", "t": "Claude Code n'a pas pu démarrer." }));
+        envoyer(json!({ "k": "erreur", "t": "Claude Code n'a pas pu dÃ©marrer." }));
         return;
     };
     let modele = choisir_modele(&question, m.conv.modele.as_deref(), !fichiers.is_empty());
@@ -515,15 +561,16 @@ fn fin_tour(e: &mut Etat, code: i32) {
     m.attente += 1;
     m.en_cours = false;
     e.occupe = false;
+    ACTIVITE.store(maintenant_ms(), Ordering::SeqCst);
     noter(format!("claude fini code={} session={:?}", code, e.session_id));
     envoyer(json!({ "k": "fin" }));
     e.fin_recue = false;
-    // la barre a été fermée pendant le travail : petite notification
+    // la barre a Ã©tÃ© fermÃ©e pendant le travail : petite notification
     if !VISIBLE.load(Ordering::SeqCst) {
         let corps = Regex::new(r"(?s)```.*?```").unwrap().replace_all(&e.derniere_reponse, " ");
         let corps = Regex::new(r"[*#`_>]").unwrap().replace_all(&corps, "");
         let corps = Regex::new(r"\s+").unwrap().replace_all(&corps, " ").trim().to_string();
-        let corps = if corps.chars().count() > 180 { corps.chars().take(177).collect::<String>() + "…" } else if corps.is_empty() { "Réponse prête.".into() } else { corps };
+        let corps = if corps.chars().count() > 180 { corps.chars().take(177).collect::<String>() + "â€¦" } else if corps.is_empty() { "RÃ©ponse prÃªte.".into() } else { corps };
         crate::notifier("Hey Claude a fini", &corps);
     }
     e.derniere_reponse.clear();
@@ -559,7 +606,7 @@ fn traiter(e: &mut Etat, j: &Value) {
                         envoyer(json!({ "k": "fichier", "chemin": c.to_string_lossy(), "cree": nom == "Write" && !c.exists() }));
                     }
                 }
-                envoyer(json!({ "k": "outil", "t": format!("{}{}", if sous { "↳ " } else { "" }, libelle(nom, &entree)), "dire": phrase_orale(nom, &entree) }));
+                envoyer(json!({ "k": "outil", "t": format!("{}{}", if sous { "â†³ " } else { "" }, libelle(nom, &entree)), "dire": phrase_orale(nom, &entree) }));
             }
             // un sous-agent n'envoie pas toujours de flux partiel : son texte complet va au raisonnement
             if sous && b["type"] == "text" {
@@ -595,7 +642,7 @@ fn traiter(e: &mut Etat, j: &Value) {
     }
 }
 
-// ───────── captures : chaque image que Claude regarde s'affiche dans la barre ─────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€ captures : chaque image que Claude regarde s'affiche dans la barre â”€â”€â”€â”€â”€â”€â”€â”€â”€
 fn images(e: &mut Etat, j: &Value, sous: bool) {
     for b in j["message"]["content"].as_array().cloned().unwrap_or_default() {
         if b["type"] != "tool_result" {
@@ -643,48 +690,48 @@ pub fn est_capture(f: &str) -> bool {
     PathBuf::from(f).starts_with(captures_dossier())
 }
 
-// ───────── libellés : ce que la barre affiche et ce que la voix dit d'une action ─────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€ libellÃ©s : ce que la barre affiche et ce que la voix dit d'une action â”€â”€â”€â”€â”€â”€â”€â”€â”€
 fn libelle(nom: &str, i: &Value) -> String {
     let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
     let base = |p: String| p.rsplit(['\\', '/']).next().unwrap_or("").to_string();
     if let Some(o) = nom.strip_prefix("mcp__pilote__") {
         if !s("note").is_empty() {
-            return format!("🖱 {}", s("note"));
+            return format!("ðŸ–± {}", s("note"));
         }
         let t = match o {
             "souris" => "clique",
             "clavier" => "tape au clavier",
-            "ecran" => "regarde l’écran",
+            "ecran" => "regarde lâ€™Ã©cran",
             "elements" => "lit les boutons",
-            "enchainer" => "enchaîne des actions",
+            "enchainer" => "enchaÃ®ne des actions",
             x => x,
         };
-        return format!("🖱 {}", t);
+        return format!("ðŸ–± {}", t);
     }
     match nom {
-        "Bash" | "PowerShell" => format!("⌘ {}", if s("description").is_empty() { s("command").chars().take(70).collect() } else { s("description") }),
-        "Read" => format!("📄 lit {}", base(s("file_path"))),
-        "Edit" | "Write" => format!("✏️ modifie {}", base(s("file_path"))),
-        "Grep" => format!("🔎 cherche « {} »", s("pattern")),
-        "Glob" => "🔎 cherche des fichiers".into(),
-        "Agent" | "Task" => format!("🤖 agent : {}", s("description")),
-        "WebSearch" => format!("🌐 cherche : {}", s("query")),
-        "WebFetch" => "🌐 lit une page web".into(),
-        "Skill" => format!("🧩 compétence {}", s("skill")),
-        "ToolSearch" => "🧰 charge des outils".into(),
+        "Bash" | "PowerShell" => format!("âŒ˜ {}", if s("description").is_empty() { s("command").chars().take(70).collect() } else { s("description") }),
+        "Read" => format!("ðŸ“„ lit {}", base(s("file_path"))),
+        "Edit" | "Write" => format!("âœï¸ modifie {}", base(s("file_path"))),
+        "Grep" => format!("ðŸ”Ž cherche Â« {} Â»", s("pattern")),
+        "Glob" => "ðŸ”Ž cherche des fichiers".into(),
+        "Agent" | "Task" => format!("ðŸ¤– agent : {}", s("description")),
+        "WebSearch" => format!("ðŸŒ cherche : {}", s("query")),
+        "WebFetch" => "ðŸŒ lit une page web".into(),
+        "Skill" => format!("ðŸ§© compÃ©tence {}", s("skill")),
+        "ToolSearch" => "ðŸ§° charge des outils".into(),
         _ => {
             let d = s("description");
             if d.is_empty() {
-                format!("⚙ {}", Regex::new(r"^mcp__[^_]+__").unwrap().replace(nom, ""))
+                format!("âš™ {}", Regex::new(r"^mcp__[^_]+__").unwrap().replace(nom, ""))
             } else {
-                format!("⚙ {}", d)
+                format!("âš™ {}", d)
             }
         }
     }
 }
 fn phrase_orale(nom: &str, i: &Value) -> &'static str {
     if nom.starts_with("mcp__pilote__") {
-        return ""; // Mini (le personnage) annonce déjà ses gestes à voix haute
+        return ""; // Mini (le personnage) annonce dÃ©jÃ  ses gestes Ã  voix haute
     }
     match nom {
         "Read" => "Je lis un fichier.",
@@ -695,16 +742,16 @@ fn phrase_orale(nom: &str, i: &Value) -> &'static str {
         "WebFetch" => "Je lis une page internet.",
         "Agent" | "Task" => {
             if i["subagent_type"].as_str().unwrap_or("").starts_with("pilote") {
-                "Mini, à toi de jouer !"
+                "Mini, Ã  toi de jouer !"
             } else {
-                "Je confie une partie du travail à un assistant."
+                "Je confie une partie du travail Ã  un assistant."
             }
         }
         _ => "",
     }
 }
 
-/// arrêter la réponse en cours : le moteur est remplacé par un neuf sur la même conversation (rien n'est perdu)
+/// arrÃªter la rÃ©ponse en cours : le moteur est remplacÃ© par un neuf sur la mÃªme conversation (rien n'est perdu)
 pub fn arreter(e: &mut Etat) {
     if !e.occupe {
         return;
@@ -732,7 +779,7 @@ pub fn quitter() {
     tuer_moteur(&mut e);
 }
 
-/// conversation expirée pendant que la barre dort : on prépare déjà un moteur neuf
+/// conversation expirÃ©e pendant que la barre dort : on prÃ©pare dÃ©jÃ  un moteur neuf
 pub fn veille_conversation() {
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_secs(60));
@@ -747,7 +794,7 @@ pub fn veille_conversation() {
     });
 }
 
-// ───────── historique : conversations + demandes ─────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€ historique : conversations + demandes â”€â”€â”€â”€â”€â”€â”€â”€â”€
 static MINUTEUR_HISTO: LazyLock<Mutex<u64>> = LazyLock::new(|| Mutex::new(0));
 fn sauver_histo() {
     let n = {

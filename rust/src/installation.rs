@@ -236,6 +236,12 @@ fn plugins(claude: &Path) {
         if conf_str("pluginsVersion") == version {
             return;
         }
+        // plugins venus d'un autre catalogue (ex. installés à la main) : on n'y touche pas
+        let liste = lancer(claude, &["plugin", "list", "--json"], Duration::from_secs(60));
+        if !liste.out.contains("@claude-barre") {
+            conf_poser("pluginsVersion", json!(version));
+            return;
+        }
         copier_dossier(&source, &cible);
         let m = lancer(claude, &["plugin", "marketplace", "update", "claude-barre"], l);
         noter(format!("marketplace mise à jour : {}", if m.ok { "ok".into() } else { m.err.chars().take(200).collect::<String>() }));

@@ -160,8 +160,23 @@ fn prendre_focus(w: &WebviewWindow) {
     });
 }
 
+/// Barre cachée : WebView2 rend sa mémoire (mode « basse ») ; barre ouverte : mode normal.
+fn memoire_page(w: &WebviewWindow, basse: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use windows_core::Interface;
+    let _ = w.with_webview(move |p| unsafe {
+        if let Ok(v) = p.controller().CoreWebView2() {
+            if let Ok(v19) = v.cast::<ICoreWebView2_19>() {
+                let _ = v19.SetMemoryUsageTargetLevel(if basse { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL });
+            }
+        }
+    });
+}
+
 pub fn montrer() {
     let Some(w) = fenetre() else { return };
+    memoire_page(&w, false);
+    moteur::reveiller();
     placer(&w);
     VISIBLE.store(true, Ordering::SeqCst);
     FEN.lock().unwrap().a_eu_focus = false;
@@ -185,6 +200,7 @@ fn cacher() {
         if !VISIBLE.load(Ordering::SeqCst) {
             if let Some(w) = fenetre() {
                 let _ = w.hide();
+                memoire_page(&w, true);
             }
         }
     });
@@ -201,6 +217,8 @@ fn ouvrir_avec_contexte() {
     let exe = FEN.lock().unwrap().contexte_exe.clone();
     let Some(exe) = exe else { return montrer() };
     let Some(w) = fenetre() else { return };
+    memoire_page(&w, false);
+    moteur::reveiller();
     placer(&w);
     VISIBLE.store(true, Ordering::SeqCst);
     FEN.lock().unwrap().a_eu_focus = false;
@@ -725,6 +743,9 @@ fn main() {
 
             distant::demarrer();
             construire_menu();
+            if let Some(w) = fenetre() {
+                memoire_page(&w, true);
+            }
             std::thread::spawn(installation::preparer);
             std::thread::spawn(preparer_perso);
             std::thread::spawn(preparer_contexte);

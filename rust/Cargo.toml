@@ -1,6 +1,6 @@
 [package]
 name = "hey-claude"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 description = "Hey Claude : Claude Code au clavier et à la voix"
 
@@ -8,6 +8,8 @@ description = "Hey Claude : Claude Code au clavier et à la voix"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
