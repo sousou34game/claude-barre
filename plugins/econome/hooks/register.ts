@@ -31,13 +31,13 @@ const SONNET = 'sonnet'          // consolidation des leçons, recettes, loupe
 const MAX_MESSAGE = 3000        // caractères du message lus par le routeur
 const SEUIL_CLEAR = 8000        // tokens de contexte en dessous desquels un /clear ne rapporte rien
 const MARQUEURS_PROJET = ['.git', 'package.json', 'index.html', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'project.godot']
-let COMPACT_MIN = 60000       // en dessous, une compaction ne rapporte rien : le routeur ne la propose pas
+let COMPACT_MIN = 100000      // en dessous, une compaction ne rapporte rien : le routeur ne la propose pas
 const PALIER_SECU = 250000      // filet : au-delà, compaction en fin de tour même sans pause naturelle
 let CACHE_FROID_MS = 55 * 60000 // n°4 : le cache du prompt expire après 1 h ; marge de 5 min
 let FROID_AVANT_MS = 50 * 60000 // compaction faite PENDANT l'absence, tant que le cache est encore chaud
-let COMPACT_ETAPE = 110000     // fin de tour au-delà : compaction tout de suite (temps masqué, pendant que l'utilisateur lit)
+let COMPACT_ETAPE = 160000     // fin de tour au-delà : compaction tout de suite (temps masqué, pendant que l'utilisateur lit)
 const VERSION = '0.2.0'
-let FROID_COMPACT = 60000     // n°4 : au retour d'une pause, compacter si le contexte dépasse ça
+let FROID_COMPACT = 100000    // n°4 : au retour d'une pause, compacter si le contexte dépasse ça
 let BASCULE_LIBRE = 30000     // n°3 : sous ce contexte, changer de modèle ne coûte presque rien
 const MAX_INDEX = 7000         // caractères de l'index de l'atelier injectés dans les règles
 const LECONS_GLOBAL = 24        // leçons générales gardées au plus (sur la façon de comprendre et servir l'utilisateur)
@@ -45,11 +45,11 @@ const LECONS_PROJET = 8         // leçons par projet au plus (pièges technique
 const OUBLI_JOURS = 45          // une leçon vue une seule fois et jamais reconfirmée disparaît après ce délai
 // images lues avec Read : 31 % de tout le contexte relu (mesuré sur 97 sessions, 1 319 tokens/image en moyenne).
 const IMAGE_LUE = /\.(png|jpe?g|bmp)$/i
-const PIXELS_MAX = 600000
+const PIXELS_MAX = 1150000   // = limite native de l'API : on ne floute plus les captures (qualité visuelle)
 const BORD_MAX = 1568
 // n°5 : lecture poussée
-const LECTURE_GROSSE = 600      // lignes au-delà desquelles un Read entier reçoit le début + le plan
-const LECTURE_DEBUT = 200
+const LECTURE_GROSSE = 2500     // lignes au-delà desquelles un Read entier reçoit le début + le plan
+const LECTURE_DEBUT = 600
 // n°8/13 : sorties
 const VESTIAIRE_DEFAUT = 9000   // caractères au-delà desquels une sortie est pliée
 const VESTIAIRE_PLACES = 60     // fichiers tournants
@@ -205,21 +205,22 @@ async function memoriser($: $) {
   } catch { /* rien */ }
 }
 
-const SYSTEME_ROUTEUR = `Tu es le routeur d'un assistant de code (Claude Code). Pour le nouveau message de l'utilisateur, choisis le modèle et l'effort qui donnent une réponse de qualité au coût le plus bas. Tu ne réponds jamais au message lui-même.
+const SYSTEME_ROUTEUR = `Tu es le routeur d'un assistant de code (Claude Code). Pour le nouveau message de l'utilisateur, choisis le modèle et l'effort. LA QUALITÉ PASSE AVANT LE COÛT : n'économise que sur ce qui est vraiment trivial ; au moindre doute, monte. Tu ne réponds jamais au message lui-même.
 
 Réponds UNIQUEMENT avec un objet JSON sur une ligne, rien d'autre :
 {"model":"sonnet|opus","effort":"low|medium|high|xhigh|max","clear":false,"raison":"…"}
 
 model
 - "opus" : toute NOUVELLE fonctionnalité ou écran que l'utilisateur verra (la qualité UI/UX, les cas limites et la finition comptent), design, bug difficile ou inexpliqué, conception/architecture, refactor sur plusieurs fichiers, raisonnement délicat, ou quand la dernière réponse montre un échec ou une insatisfaction. En cas de doute sur une tâche de code : opus.
-- "sonnet" : questions, explications, petites retouches précises et mécaniques (changer un texte, une couleur, une valeur), commandes (git, publication, captures d'écran), lecture et résumé de fichiers, rédaction.
+- "opus" aussi pour : tout ce qui touche au visuel ou à l'esthétique (même une retouche de couleur, de mise en page, de 3D), toute demande longue ou qui empile plusieurs demandes, tout travail dans un gros projet, toute analyse ou explication technique qui demande de réfléchir.
+- "sonnet" : seulement bavardage, oui/non, merci, question factuelle simple sans code, commande unique évidente (git, publication).
 - Changer de modèle fait relire tout le contexte sans cache (cher quand tokens_contexte est grand) : garde le modèle actuel si l'écart de qualité attendu est faible.
 
 effort
 - low : salutations, oui/non, merci, reformulation, question factuelle simple.
 - medium : questions et petites retouches.
-- high : nouvelle fonctionnalité, code non trivial, débogage, décisions qui comptent.
-- xhigh : problème vraiment difficile. max : exceptionnel.
+- high : tout code, toute retouche, débogage, explication technique, décisions qui comptent.
+- xhigh : nouvelle fonctionnalité ou écran, travail visuel/design/3D, grosse demande (plusieurs demandes, plusieurs fichiers, gros projet), architecture, échec ou insatisfaction signalés. max : refonte majeure ou échec répété.
 
 clear (vide la conversation, seul le mini-contexte est gardé)
 - true seulement si le message ouvre un sujet SANS rapport avec le contexte (autre projet, ou tâche précédente terminée et nouvelle tâche indépendante) ET tokens_contexte > 15000.
@@ -259,11 +260,11 @@ Pas de recette pour une commande isolée triviale. Rien d'autre que les recettes
 
 function regles(cartes: string, atelier: string, index: string, lecons: string) {
   return `# Token economy (plugin econome)
-Answer quality comes first, but every token in context is re-read on each later turn, so:
+Answer quality ALWAYS comes first (depth of thinking, visual polish, reading the code you need); the tips below only cut waste, never quality:
 - Code maps: ${cartes}/<project-folder-name>.md lists each project's files, sections, functions and HTML ids with exact line numbers, kept fresh automatically. Before exploring a project, read its map, then Read only the needed range (offset/limit). A whole Read of a big code file returns its first lines plus its outline; ask again for the whole file only if you truly need all of it.
 - A message may arrive with "Copilote econome" excerpts: the code econome expects you need, already read for you. Use them instead of re-reading those ranges.
 - Locate with Grep; never re-read a file already in context unless it changed.
-- Every image stays in context until the next compaction: check results in text first (console errors, sizes, DOM/state dumps via a script), and take or read a screenshot only to judge what truly needs eyes. Large images you Read are auto-downscaled to ~1030×580 (a note gives the scale); to inspect a fine detail, crop that zone with a script and Read the crop.
+- Visual work (UI, sites, games, 3D) is judged with eyes: always look at the real result with a screenshot and polish until it is genuinely beautiful; never trade visual quality for tokens. Check plain errors in text first (console, sizes), but do not skip the visual check. To inspect a fine detail, crop that zone with a script and Read the crop.
 - Batch mechanical steps into one script/command rather than many small tool calls: each call re-reads the whole context. To wait for something, use Monitor or run_in_background, never sleep loops.
 - Change existing files with Edit, not Write (Write re-sends the whole file).
 - Keep bulky material out of the conversation with econome's own tools (they are not subagents you need permission for): mcp__econome__lire_et_repondre (question about big files you don't need verbatim), mcp__econome__regarder (question about an image/screenshot when you only need the answer), mcp__econome__rechercher (web research, returns a short sourced answer), mcp__econome__souvenir (what was done/decided/found in past conversations: how something was deployed, a past bug, a setting).
@@ -276,7 +277,7 @@ ${index ? `\n<atelier_index>\n${index}\n</atelier_index>` : ''}${lecons ? `\n\n#
 }
 
 // n°9 : compétences jamais utilisées : retirées de la liste envoyée au modèle (elles restent utilisables par /nom)
-const COMPETENCES_CACHEES = /^(anthropic-skills:|claude-api|code-review|ship-local|steward|claude-approvals|keybindings-help|hostinger:|shopify-plugin:|voxel-art|init\b|security-review|fewer-permission-prompts|statusline|simplify|schedule\b)/
+const COMPETENCES_CACHEES = /^(ship-local|steward|claude-approvals|keybindings-help|hostinger:|shopify-plugin:|fewer-permission-prompts|statusline)/  // seulement l'inutile : les compétences de création restent visibles
 function filtrerCompetences(texte: string) {
   return texte.split(/\n(?=- )/).filter(b => !COMPETENCES_CACHEES.test(b.slice(2))).join('\n')
 }
