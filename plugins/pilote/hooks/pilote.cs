@@ -72,14 +72,88 @@ public static class Pilote {
   public static int Main(string[] a) {
     Console.OutputEncoding = Encoding.UTF8;
     Dpi();
+    if (System.IO.Path.GetFileNameWithoutExtension(Process.GetCurrentProcess().MainModule.FileName).StartsWith("guetter")) return Guetter(a);
+    if (a.Length > 0 && a[0] == "guetter") { var b = new string[a.Length - 1]; Array.Copy(a, 1, b, 0, b.Length); return Guetter(b); }
+    if (a.Length > 0 && a[0] == "serveur") return Serveur();
+    Console.WriteLine(Executer(a));
+    return 0;
+  }
+
+  // ───────── mode serveur : un seul processus pour toute la session (plus de lancement de pilote.exe à chaque action) ─────────
+  // HTTP minimal sur 127.0.0.1 (port choisi par Windows, écrit sur stdout « PORT n »). Corps de la requête : les arguments, un par ligne.
+  static DateTime derniereRequete = DateTime.Now;
+  static int Serveur() {
+    var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    l.Start();
+    Console.WriteLine("PORT " + ((System.Net.IPEndPoint)l.LocalEndpoint).Port);
+    Console.Out.Flush();
+    // sécurité : sans requête pendant 6 h (session oubliée), il s'arrête seul
+    var veille = new Thread(() => { for (;;) { Thread.Sleep(60000); if ((DateTime.Now - derniereRequete).TotalHours > 6) Environment.Exit(0); } });
+    veille.IsBackground = true; veille.Start();
+    for (;;) {
+      System.Net.Sockets.TcpClient c;
+      try { c = l.AcceptTcpClient(); } catch { continue; }
+      try {
+        c.NoDelay = true;
+        var s = c.GetStream();
+        string corps = LireRequete(s);
+        derniereRequete = DateTime.Now;
+        var args = corps.Replace("\r", "").Split('\n');
+        string rep = Executer(args);
+        byte[] b = Encoding.UTF8.GetBytes(rep);
+        byte[] t = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + b.Length + "\r\nConnection: close\r\n\r\n");
+        s.Write(t, 0, t.Length); s.Write(b, 0, b.Length); s.Flush();
+      } catch { }
+      finally { try { c.Close(); } catch { } }
+    }
+  }
+  static string LireRequete(System.Net.Sockets.NetworkStream s) {
+    var ms = new System.IO.MemoryStream(); var buf = new byte[65536];
+    int fin = -1;
+    while (fin < 0) {
+      int n = s.Read(buf, 0, buf.Length); if (n <= 0) break;
+      ms.Write(buf, 0, n);
+      var tout = ms.ToArray();
+      for (int i = Math.Max(0, tout.Length - n - 3); i + 3 < tout.Length; i++) if (tout[i] == 13 && tout[i + 1] == 10 && tout[i + 2] == 13 && tout[i + 3] == 10) { fin = i + 4; break; }
+    }
+    var donnees = ms.ToArray();
+    if (fin < 0) return "";
+    string tetes = Encoding.ASCII.GetString(donnees, 0, fin).ToLowerInvariant();
+    int lg = -1; bool morceaux = tetes.Contains("transfer-encoding: chunked");
+    foreach (var ligne in tetes.Split('\n')) if (ligne.StartsWith("content-length:")) lg = int.Parse(ligne.Substring(15).Trim());
+    var corps = new System.IO.MemoryStream(); corps.Write(donnees, fin, donnees.Length - fin);
+    if (lg >= 0) {
+      while (corps.Length < lg) { int n = s.Read(buf, 0, buf.Length); if (n <= 0) break; corps.Write(buf, 0, n); }
+      return Encoding.UTF8.GetString(corps.ToArray(), 0, (int)Math.Min(lg, corps.Length));
+    }
+    if (morceaux) {
+      for (;;) { var b = corps.ToArray(); string t = Encoding.ASCII.GetString(b); if (t.EndsWith("0\r\n\r\n")) break; int n = s.Read(buf, 0, buf.Length); if (n <= 0) break; corps.Write(buf, 0, n); }
+      var tout = corps.ToArray(); var res = new System.IO.MemoryStream(); int p = 0;
+      for (;;) {
+        int e = p; while (e + 1 < tout.Length && !(tout[e] == 13 && tout[e + 1] == 10)) e++;
+        int taille = Convert.ToInt32(Encoding.ASCII.GetString(tout, p, e - p).Split(';')[0].Trim(), 16);
+        if (taille == 0) break;
+        res.Write(tout, e + 2, taille); p = e + 2 + taille + 2;
+      }
+      return Encoding.UTF8.GetString(res.ToArray());
+    }
+    return Encoding.UTF8.GetString(corps.ToArray());
+  }
+
+  static string Executer(string[] a) {
     try {
       string cmd = a.Length > 0 ? a[0] : "";
-      if (cmd == "attendre") { Thread.Sleep(Math.Max(0, Math.Min(600000, I(a[1])))); Console.WriteLine("{\"ok\":true}"); return 0; }
-      bool lecture = cmd == "capture" || cmd == "elements" || cmd == "titre" || cmd == "fenetres";
-      if (!lecture && Urgence()) { Console.WriteLine("{\"ok\":false,\"urgence\":true}"); return 0; }
+      if (cmd == "attendre") { Thread.Sleep(Math.Max(0, Math.Min(600000, I(a[1])))); return "{\"ok\":true}"; }
+      if (cmd == "ping") return "{\"ok\":true,\"pid\":" + Process.GetCurrentProcess().Id + "}";
+      bool lecture = cmd == "capture" || cmd == "elements" || cmd == "titre" || cmd == "fenetres" || cmd == "ocr" || cmd == "present" || cmd == "attendre-que";
+      if (!lecture) { cacheElts = null; NomsProc.Clear(); }
+      if (!lecture && Urgence()) return "{\"ok\":false,\"urgence\":true}";
       string extra = "";
       switch (cmd) {
         case "titre": break;
+        case "ocr": extra = OcrJson(a); break;
+        case "present": extra = Present(a); break;
+        case "attendre-que": extra = AttendreQue(a); break;
         case "fenetres": {
           var b = new StringBuilder(",\"fenetres\":[");
           bool premier = true;
@@ -106,11 +180,11 @@ public static class Pilote {
         default: throw new Exception("commande inconnue : " + cmd);
       }
       if (!lecture) Thread.Sleep(30);
-      Console.WriteLine("{\"ok\":true,\"titre\":" + J(Titre()) + ",\"urgence\":" + (Urgence() ? "true" : "false") + extra + "}");
+      return "{\"ok\":true,\"titre\":" + J(Titre()) + ",\"urgence\":" + (Urgence() ? "true" : "false") + extra + "}";
     } catch (Exception e) {
-      Console.WriteLine("{\"ok\":false,\"erreur\":" + J(e.GetType().Name + ": " + e.Message) + "}");
+      var x = e is AggregateException && e.InnerException != null ? e.InnerException : e;
+      return "{\"ok\":false,\"erreur\":" + J(x.GetType().Name + ": " + x.Message) + "}";
     }
-    return 0;
   }
   static int I(string s) { return (int)Math.Round(double.Parse(s, IC)); }
 
@@ -276,32 +350,29 @@ public static class Pilote {
     return t.ProgrammaticName.Replace("ControlType.", "");
   }
 
-  static string Elements(int max) {
-    var chrono = Stopwatch.StartNew();
-    var racine = AutomationElement.FromHandle(GetForegroundWindow());
+  // mémoire de la dernière liste : relue seulement si la fenêtre a changé, après une action, ou au bout de 250 ms
+  class Elt { public string Type, Nom, Val; public int X, Y; public bool Actif; }
+  static List<Elt> cacheElts; static IntPtr cacheHwnd; static DateTime cacheT; static int cacheTotal;
+  static List<Elt> ListeElements(bool frais, out int total) {
+    IntPtr h = GetForegroundWindow();
+    if (!frais && cacheElts != null && cacheHwnd == h && (DateTime.Now - cacheT).TotalMilliseconds < 250) { total = cacheTotal; return cacheElts; }
+    var racine = AutomationElement.FromHandle(h);
     var types = new ControlType[] { ControlType.Button, ControlType.SplitButton, ControlType.Hyperlink, ControlType.MenuItem, ControlType.TabItem,
       ControlType.Edit, ControlType.CheckBox, ControlType.RadioButton, ControlType.ComboBox, ControlType.ListItem, ControlType.Slider, ControlType.TreeItem };
     var conds = new List<Condition>();
     foreach (var t in types) conds.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, t));
     var cond = new AndCondition(new OrCondition(conds.ToArray()), new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
     var cache = new CacheRequest();
-    cache.Add(AutomationElement.NameProperty);
-    cache.Add(AutomationElement.ControlTypeProperty);
-    cache.Add(AutomationElement.BoundingRectangleProperty);
-    cache.Add(AutomationElement.IsEnabledProperty);
-    cache.Add(ValuePattern.ValueProperty);
-    cache.Add(TogglePattern.ToggleStateProperty);
+    cache.Add(AutomationElement.NameProperty); cache.Add(AutomationElement.ControlTypeProperty); cache.Add(AutomationElement.BoundingRectangleProperty);
+    cache.Add(AutomationElement.IsEnabledProperty); cache.Add(ValuePattern.ValueProperty); cache.Add(TogglePattern.ToggleStateProperty);
     cache.AutomationElementMode = AutomationElementMode.None;
     AutomationElementCollection tous;
     using (cache.Activate()) tous = racine.FindAll(TreeScope.Descendants, cond);
-
     int sx = GetSystemMetrics(76), sy = GetSystemMetrics(77), sw = GetSystemMetrics(78), sh = GetSystemMetrics(79);
-    var b = new StringBuilder(",\"elements\":[");
-    var vus = new HashSet<string>();
-    int n = 0, total = 0;
+    var l = new List<Elt>(); var vus = new HashSet<string>();
+    total = 0;
     foreach (AutomationElement e in tous) {
       total++;
-      if (n >= max) continue;
       var r = (System.Windows.Rect)e.GetCachedPropertyValue(AutomationElement.BoundingRectangleProperty);
       if (r.IsEmpty || r.Width < 3 || r.Height < 3) continue;
       int cx = (int)(r.X + r.Width / 2), cy = (int)(r.Y + r.Height / 2);
@@ -314,18 +385,201 @@ public static class Pilote {
       object ts = e.GetCachedPropertyValue(TogglePattern.ToggleStateProperty, true);
       if (ts is ToggleState) val = (ToggleState)ts == ToggleState.On ? "coché" : (ToggleState)ts == ToggleState.Off ? "décoché" : val;
       if (nom.Length == 0 && val.Length == 0 && t != ControlType.Edit) continue;
-      if (nom.Length > 70) nom = nom.Substring(0, 69) + "…";
-      if (val.Length > 50) val = val.Substring(0, 49) + "…";
-      string cle = nom + "|" + cx / 8 + "|" + cy / 8;
-      if (!vus.Add(cle)) continue;
-      bool actif = (bool)e.GetCachedPropertyValue(AutomationElement.IsEnabledProperty);
+      if (!vus.Add(nom + "|" + cx / 8 + "|" + cy / 8)) continue;
+      l.Add(new Elt { Type = Court(t), Nom = nom, Val = val, X = cx, Y = cy, Actif = (bool)e.GetCachedPropertyValue(AutomationElement.IsEnabledProperty) });
+    }
+    cacheElts = l; cacheHwnd = h; cacheT = DateTime.Now; cacheTotal = total;
+    return l;
+  }
+
+  static string Elements(int max) {
+    var chrono = Stopwatch.StartNew();
+    int total; var l = ListeElements(false, out total);
+    var b = new StringBuilder(",\"elements\":[");
+    int n = 0;
+    foreach (var e in l) {
+      if (n >= max) break;
+      string nom = e.Nom.Length > 70 ? e.Nom.Substring(0, 69) + "…" : e.Nom;
+      string val = e.Val.Length > 50 ? e.Val.Substring(0, 49) + "…" : e.Val;
       if (n > 0) b.Append(',');
-      b.Append("[").Append(J(Court(t))).Append(',').Append(J(nom)).Append(',').Append(cx).Append(',').Append(cy)
-       .Append(',').Append(J(val)).Append(',').Append(actif ? "1" : "0").Append(']');
+      b.Append("[").Append(J(e.Type)).Append(',').Append(J(nom)).Append(',').Append(e.X).Append(',').Append(e.Y)
+       .Append(',').Append(J(val)).Append(',').Append(e.Actif ? "1" : "0").Append(']');
       n++;
     }
     b.Append("],\"total\":").Append(total).Append(",\"ms\":").Append(chrono.ElapsedMilliseconds);
     return b.ToString();
+  }
+
+  // ───────── lecture du texte à l'écran (OCR intégré à Windows, sans image envoyée au modèle) ─────────
+  class Ligne { public string Texte; public List<string> Mots = new List<string>(); public List<int[]> Boites = new List<int[]>(); }
+  static Windows.Media.Ocr.OcrEngine moteurOcr;
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+
+  static int[] ZoneFenetre() {
+    RECT r; GetWindowRect(GetForegroundWindow(), out r);
+    int sx = GetSystemMetrics(76), sy = GetSystemMetrics(77), sw = GetSystemMetrics(78), sh = GetSystemMetrics(79);
+    int x = Math.Max(r.L, sx), y = Math.Max(r.T, sy), x2 = Math.Min(r.R, sx + sw), y2 = Math.Min(r.B, sy + sh);
+    if (x2 - x < 20 || y2 - y < 20) return new int[] { 0, 0, GetSystemMetrics(0), GetSystemMetrics(1) };
+    return new int[] { x, y, x2 - x, y2 - y };
+  }
+
+  static List<Ligne> Ocr(int x, int y, int w, int h) {
+    if (moteurOcr == null) {
+      moteurOcr = Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
+      if (moteurOcr == null) throw new Exception("OCR Windows indisponible (aucune langue OCR installée)");
+    }
+    // petit texte : agrandi ×2 (l'OCR lit mieux), dans la limite de l'OCR
+    double f = Math.Max(w, h) < 1400 ? Math.Min(2.0, 2800.0 / Math.Max(w, h)) : 1.0;
+    f = Math.Min(f, (double)Windows.Media.Ocr.OcrEngine.MaxImageDimension / Math.Max(w, h));
+    int iw = Math.Max(1, (int)(w * f)), ih = Math.Max(1, (int)(h * f));
+    byte[] png;
+    using (var brut = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
+      IntPtr perso = FindWindow(null, "Claude pilote personnage");
+      bool cache = perso != IntPtr.Zero && IsWindowVisible(perso);
+      if (cache) { ShowWindow(perso, 0); Thread.Sleep(30); }
+      try { using (var g = Graphics.FromImage(brut)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy); }
+      finally { if (cache) ShowWindow(perso, 4); }
+      using (var img = new Bitmap(iw, ih, PixelFormat.Format32bppArgb)) {
+        using (var g = Graphics.FromImage(img)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(brut, 0, 0, iw, ih); }
+        using (var ms = new System.IO.MemoryStream()) { img.Save(ms, ImageFormat.Bmp); png = ms.ToArray(); }
+      }
+    }
+    var flux = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+    var w2 = new Windows.Storage.Streams.DataWriter(flux);
+    w2.WriteBytes(png);
+    Fin(w2.StoreAsync()); Fin(w2.FlushAsync());
+    w2.DetachStream();
+    flux.Seek(0);
+    var dec = Fin(Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(flux));
+    var sb = Fin(dec.GetSoftwareBitmapAsync());
+    var res = Fin(moteurOcr.RecognizeAsync(sb));
+    var lignes = new List<Ligne>();
+    foreach (var l in res.Lines) {
+      var li = new Ligne { Texte = l.Text };
+      foreach (var m in l.Words) {
+        var r = m.BoundingRect;
+        li.Mots.Add(m.Text);
+        li.Boites.Add(new int[] { x + (int)(r.X / f), y + (int)(r.Y / f), (int)(r.Width / f), (int)(r.Height / f) });
+      }
+      lignes.Add(li);
+    }
+    return lignes;
+  }
+
+  // attend une opération WinRT sans System.Runtime.WindowsRuntime (pas de SDK Windows requis)
+  static T Fin<T>(Windows.Foundation.IAsyncOperation<T> op) {
+    while (op.Status == Windows.Foundation.AsyncStatus.Started) Thread.Sleep(2);
+    if (op.Status != Windows.Foundation.AsyncStatus.Completed) throw new Exception("OCR : " + (op.ErrorCode != null ? op.ErrorCode.Message : op.Status.ToString()));
+    return op.GetResults();
+  }
+
+  static string OcrJson(string[] a) {
+    int[] z = a.Length >= 5 ? new int[] { I(a[1]), I(a[2]), Math.Max(8, I(a[3])), Math.Max(8, I(a[4])) } : ZoneFenetre();
+    var chrono = Stopwatch.StartNew();
+    var lignes = Ocr(z[0], z[1], z[2], z[3]);
+    var b = new StringBuilder(",\"lignes\":[");
+    for (int i = 0; i < lignes.Count; i++) {
+      var l = lignes[i]; var p = l.Boites[0]; var d = l.Boites[l.Boites.Count - 1];
+      if (i > 0) b.Append(',');
+      b.Append('[').Append(J(l.Texte)).Append(',').Append(p[0]).Append(',').Append(p[1]).Append(',').Append(d[0] + d[2] - p[0]).Append(',').Append(Math.Max(p[3], d[3])).Append(']');
+    }
+    return b.Append("],\"zone\":[").Append(z[0]).Append(',').Append(z[1]).Append(',').Append(z[2]).Append(',').Append(z[3]).Append("],\"ms\":").Append(chrono.ElapsedMilliseconds).ToString();
+  }
+
+  // cherche un texte : titre de la fenêtre active, éléments UI Automation, puis texte lu à l'écran (ocr : 0 jamais, 1 toujours, auto si peu d'éléments)
+  class Trouve { public string Ou = "", Nom = "", Type = ""; public int X = -1, Y = -1; }
+  static Trouve Chercher(string texte, string ocr, bool frais, bool toutesFenetres, bool avecTitre = true) {
+    string q = Simple(texte);
+    if (q.Length == 0) return null;
+    if (avecTitre && Simple(Titre()).Contains(q)) return new Trouve { Ou = "titre", Nom = Titre() };
+    if (toutesFenetres) foreach (var f in Fenetres()) if (Simple(f.Value).Contains(q)) return new Trouve { Ou = "fenetre", Nom = f.Value };
+    int total; List<Elt> l;
+    try { l = ListeElements(frais, out total); } catch { l = new List<Elt>(); }
+    Elt meilleur = null; int score = 0;
+    foreach (var e in l) {
+      string n = Simple(e.Nom);
+      int s = n == q ? 4 : n.StartsWith(q) ? 3 : n.Contains(q) ? 2 : Simple(e.Val).Contains(q) ? 1 : 0;
+      if (s > score) { score = s; meilleur = e; }
+    }
+    if (meilleur != null) return new Trouve { Ou = "element", Nom = meilleur.Nom, Type = meilleur.Type, X = meilleur.X, Y = meilleur.Y };
+    if (ocr == "1" || (ocr == "auto" && l.Count < 8)) {
+      var z = ZoneFenetre();
+      foreach (var li in Ocr(z[0], z[1], z[2], z[3])) {
+        if (!Simple(li.Texte).Contains(q)) continue;
+        // mots qui forment le texte cherché : la boîte réunit ces mots
+        for (int i = 0; i < li.Mots.Count; i++) {
+          string s = "";
+          for (int j = i; j < li.Mots.Count; j++) {
+            s += (j > i ? " " : "") + Simple(li.Mots[j]);
+            if (s.Contains(q)) {
+              int x1 = li.Boites[i][0], y1 = li.Boites[i][1], x2 = li.Boites[j][0] + li.Boites[j][2], y2 = y1;
+              for (int k = i; k <= j; k++) y2 = Math.Max(y2, li.Boites[k][1] + li.Boites[k][3]);
+              return new Trouve { Ou = "texte", Nom = li.Texte, Type = "texte", X = (x1 + x2) / 2, Y = (y1 + y2) / 2 };
+            }
+            if (s.Length > q.Length + 40) break;
+          }
+        }
+        var b0 = li.Boites[0];
+        return new Trouve { Ou = "texte", Nom = li.Texte, Type = "texte", X = b0[0] + b0[2] / 2, Y = b0[1] + b0[3] / 2 };
+      }
+    }
+    return null;
+  }
+  static string TrouveJson(Trouve t) {
+    if (t == null) return ",\"trouve\":false";
+    return ",\"trouve\":true,\"ou\":" + J(t.Ou) + ",\"nom\":" + J(t.Nom.Length > 120 ? t.Nom.Substring(0, 119) + "…" : t.Nom) + ",\"type\":" + J(t.Type) + ",\"x\":" + t.X + ",\"y\":" + t.Y;
+  }
+  // present <b64 texte> [ocr 0|1|auto] [sans-titre 0|1]  (sans-titre : pour cliquer, un titre de fenêtre ne compte pas)
+  static string Present(string[] a) {
+    return TrouveJson(Chercher(Encoding.UTF8.GetString(Convert.FromBase64String(a[1])), a.Length > 2 ? a[2] : "auto", true, false, !(a.Length > 3 && a[3] == "1")));
+  }
+  // attendre-que <b64 texte> <maxMs> <absent 0|1> [ocr] : sonde toutes les 120 ms (OCR au plus toutes les 700 ms) ; Échap annule
+  static string AttendreQue(string[] a) {
+    string texte = Encoding.UTF8.GetString(Convert.FromBase64String(a[1]));
+    int max = Math.Min(600000, I(a[2])); bool absent = a.Length > 3 && a[3] == "1"; string ocr = a.Length > 4 ? a[4] : "auto";
+    var chrono = Stopwatch.StartNew(); long dernierOcr = -10000;
+    GetAsyncKeyState(0x1B);
+    for (;;) {
+      bool avecOcr = chrono.ElapsedMilliseconds - dernierOcr >= 700;
+      var t = Chercher(texte, avecOcr ? ocr : "0", true, false);
+      if (avecOcr && ocr != "0") dernierOcr = chrono.ElapsedMilliseconds;
+      if ((t != null) != absent) return TrouveJson(t) + ",\"ms\":" + chrono.ElapsedMilliseconds;
+      if ((GetAsyncKeyState(0x1B) & 1) != 0) throw new Exception("attente annulée : l’utilisateur a appuyé sur Échap");
+      if (chrono.ElapsedMilliseconds > max) return (absent ? ",\"trouve\":true" : ",\"trouve\":false") + ",\"expire\":true,\"ms\":" + chrono.ElapsedMilliseconds;
+      Thread.Sleep(120);
+    }
+  }
+
+  // ───────── guetteur : pour Bash run_in_background (Claude est réveillé quand le texte apparaît) ─────────
+  //   guetter.exe "texte" [--max 600] [--absent] [--ocr]   cherche dans les titres de TOUTES les fenêtres, les éléments et le texte à l'écran
+  static int Guetter(string[] a) {
+    string texte = null; int max = 600; bool absent = false; string ocr = "auto";
+    for (int i = 0; i < a.Length; i++) {
+      if (a[i] == "--max" && i + 1 < a.Length) max = I(a[++i]);
+      else if (a[i] == "--absent") absent = true;
+      else if (a[i] == "--ocr") ocr = "1";
+      else if (a[i] == "--sans-ocr") ocr = "0";
+      else if (texte == null) texte = a[i];
+    }
+    if (string.IsNullOrEmpty(texte)) { Console.WriteLine("usage : guetter.exe \"texte\" [--max s] [--absent] [--ocr|--sans-ocr]"); return 2; }
+    var chrono = Stopwatch.StartNew(); long dernierOcr = -10000;
+    for (;;) {
+      Trouve t = null;
+      try {
+        bool avecOcr = chrono.ElapsedMilliseconds - dernierOcr >= 2000;
+        t = Chercher(texte, avecOcr ? ocr : "0", true, true);
+        if (avecOcr) dernierOcr = chrono.ElapsedMilliseconds;
+      } catch { }
+      if ((t != null) != absent) {
+        Console.WriteLine(absent ? "DISPARU « " + texte + " » après " + chrono.ElapsedMilliseconds / 1000 + " s. Fenêtre active : « " + Titre() + " »"
+          : "TROUVÉ « " + texte + " » après " + chrono.ElapsedMilliseconds / 1000 + " s (" + t.Ou + " « " + t.Nom + " »). Fenêtre active : « " + Titre() + " »");
+        return 0;
+      }
+      if (chrono.ElapsedMilliseconds > max * 1000L) { Console.WriteLine("ABANDON après " + max + " s : « " + texte + " » " + (absent ? "toujours là" : "jamais vu") + ". Fenêtre active : « " + Titre() + " »"); return 1; }
+      Thread.Sleep(500);
+    }
   }
 
   // ───────── souris ─────────

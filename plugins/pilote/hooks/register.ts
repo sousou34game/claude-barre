@@ -10,8 +10,10 @@ import type { Register, EngineInterface } from 'claude-code'
 type $ = EngineInterface
 type Carte = { ox: number; oy: number; echelle: number; iw: number; ih: number }
 type Elt = [type: string, nom: string, x: number, y: number, valeur: string, actif: 0 | 1]
-type Rep = { ok: boolean; urgence?: boolean; erreur?: string; titre?: string; elements?: Elt[]; total?: number; fenetres?: string[] } & Partial<Carte>
-type Bloc = { type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg'; data: string } }
+type Rep = { ok: boolean; urgence?: boolean; erreur?: string; titre?: string; elements?: Elt[]; total?: number; fenetres?: string[]
+  trouve?: boolean; ou?: string; nom?: string; type?: string; x?: number; y?: number; expire?: boolean; ms?: number
+  lignes?: [texte: string, x: number, y: number, w: number, h: number][]; w?: number; h?: number } & Partial<Carte>
+type Bloc = { type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg' | 'image/png'; data: string } }
 
 const LARGEUR = 1024
 const NET = 'C:/Windows/Microsoft.NET/Framework64/v4.0.30319'
@@ -19,6 +21,8 @@ const NET = 'C:/Windows/Microsoft.NET/Framework64/v4.0.30319'
 const P = {
   dossier: '',
   exe: '',
+  port: 0,            // pilote.exe en mode serveur (un seul processus pour la session) ; 0 = pas encore prêt
+  serveurLance: false,
   actif: true,
   carte: undefined as Carte | undefined,
   elements: [] as Elt[],
@@ -77,6 +81,7 @@ const sansAccents = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g
 const pause = async ($: $, ms: number) => {
   if (ms <= 400 || !P.exe) return new Promise<void>(ok => { $.clock.after(ms, () => ok()) })
   await compiler($)
+  if (P.port) { try { await $.http.fetch(`http://127.0.0.1:${P.port}/`, { method: 'POST', body: `attendre\n${Math.round(ms)}` }); return } catch { /* repli */ } }
   await $.process.run([P.exe, 'attendre', String(Math.round(ms))], { timeoutMs: ms + 15000 })
 }
 const borne = (v: unknown, def: number, max: number) => (typeof v === 'number' ? Math.min(Math.max(v, 0), max) : def)
@@ -85,9 +90,13 @@ const borne = (v: unknown, def: number, max: number) => (typeof v === 'number' ?
 async function compiler($: $) {
   if (await $.fs.exists(P.exe)) return
   const cs = `${$.plugin.root}/hooks/pilote.cs`.replace(/\//g, '\\')
+  const W = 'C:/Windows/System32/WinMetadata'
   const r = await $.process.run([
     `${NET}/csc.exe`, '-nologo', '-optimize', '-platform:x64', `-out:${P.exe.replace(/\//g, '\\')}`,
-    '-r:System.Drawing.dll', `-r:${NET}/WPF/UIAutomationClient.dll`, `-r:${NET}/WPF/UIAutomationTypes.dll`, `-r:${NET}/WPF/WindowsBase.dll`, cs,
+    '-r:System.Drawing.dll', `-r:${NET}/WPF/UIAutomationClient.dll`, `-r:${NET}/WPF/UIAutomationTypes.dll`, `-r:${NET}/WPF/WindowsBase.dll`,
+    // OCR intégré à Windows (Windows.Media.Ocr) : métadonnées WinRT présentes sur tout Windows 10/11, sans SDK
+    `-r:${NET}/System.Runtime.dll`, `-r:${NET}/System.Runtime.WindowsRuntime.dll`,
+    `-r:${W}/Windows.Foundation.winmd`, `-r:${W}/Windows.Graphics.winmd`, `-r:${W}/Windows.Media.winmd`, `-r:${W}/Windows.Storage.winmd`, cs,
   ], { timeoutMs: 120000 })
   if (r.exitCode !== 0) throw new Error(`compilation de pilote.exe : ${(r.stdout + r.stderr).trim().slice(0, 800)}`)
   $.clock.after(2000, () => { void menage($).catch(() => {}) })
@@ -102,11 +111,45 @@ async function menage($: $) {
   }
 }
 
-async function exe($: $, args: (string | number)[]): Promise<Rep> {
+// pilote.exe serveur : lancé une fois, il garde UI Automation et l'OCR chauds ; une action coûte quelques ms au lieu d'un lancement de processus
+async function demarrerServeur($: $) {
+  if (P.serveurLance) return
+  P.serveurLance = true
+  try { await compiler($) } catch (err) { P.serveurLance = false; throw err }
+  void (async () => {
+    let tampon = ''
+    try {
+      for await (const { stream, text } of $.process.spawn({ argv: [P.exe, 'serveur'] })) {
+        if (stream !== 'stdout' || P.port) continue
+        tampon += text
+        const m = /PORT (\d+)/.exec(tampon)
+        if (m) P.port = Number(m[1])
+      }
+    } catch (err) { $.ui.log(`pilote serveur : ${err}`, { to: 'debug' }) }
+    P.port = 0; P.serveurLance = false   // arrêté : relancé au prochain appel
+  })()
+}
+
+// guetter.exe (copie stable de pilote.exe) : Bash run_in_background le lance, Claude est réveillé quand le texte apparaît
+async function preparerGuetteur($: $) {
+  await compiler($)
+  const dest = `${P.dossier}/guetter.exe`.replace(/\//g, '\\')
+  await $.process.run(['cmd', '/c', 'copy', '/y', P.exe.replace(/\//g, '\\'), dest], { timeoutMs: 15000 }).catch(() => {}) // en cours d'usage : garde l'ancienne copie
+}
+
+async function exe($: $, args: (string | number)[], timeoutMs = 30000): Promise<Rep> {
   await compiler($)
   P.derniereAction = await $.clock.now()
   await viser($, args)
-  const r = await $.process.run([P.exe, ...args.map(String)], { timeoutMs: 30000 })
+  if (P.port) {
+    try {
+      const h = await $.http.fetch(`http://127.0.0.1:${P.port}/`, { method: 'POST', body: args.map(String).join('\n') })
+      if (h.ok) return JSON.parse(h.text) as Rep
+    } catch { /* serveur tombé : repli sur un processus, puis relance */ }
+    P.port = 0
+  }
+  if (!P.serveurLance) void demarrerServeur($).catch(() => {})
+  const r = await $.process.run([P.exe, ...args.map(String)], { timeoutMs })
   const ligne = r.stdout.trim().split(/\r?\n/).pop() ?? ''
   try { return JSON.parse(ligne) as Rep } catch { throw new Error(`pilote.exe (code ${r.exitCode}) : ${(r.stderr || r.stdout).trim().slice(0, 600)}`) }
 }
@@ -115,13 +158,13 @@ async function exe($: $, args: (string | number)[]): Promise<Rep> {
 async function viser($: $, args: (string | number)[]) {
   const k = String(args[0]), t = P.derniereAction, n = (i: number) => Number(args[i])
   let attendre = 0
-  if (k === 'clic' || k === 'bouger' || k === 'molette') { P.vise = { t, x: n(1), y: n(2), k, x2: -1, y2: -1 }; attendre = 280 }
-  else if (k === 'glisser') { P.vise = { t, x: n(1), y: n(2), k, x2: n(3), y2: n(4) }; attendre = 280 }
+  if (k === 'clic' || k === 'bouger' || k === 'molette') { P.vise = { t, x: n(1), y: n(2), k, x2: -1, y2: -1 }; attendre = 150 }
+  else if (k === 'glisser') { P.vise = { t, x: n(1), y: n(2), k, x2: n(3), y2: n(4) }; attendre = 150 }
   else if (k === 'texte' || k === 'touches') P.vise = { ...P.vise, t, k: 'tape' }
   else if (k === 'capture') {
     if (args.length > 8) P.vise = { t, x: n(5) + n(7) / 2, y: n(6) + n(8) / 2, k: 'zoom', x2: -1, y2: -1 }
     else P.vise = { ...P.vise, t, k: 'voit' }
-  } else if (k === 'elements' || k === 'focus' || k === 'fenetres') P.vise = { ...P.vise, t, k: 'lit' }
+  } else if (k === 'elements' || k === 'focus' || k === 'fenetres' || k === 'ocr' || k === 'present' || k === 'attendre-que') P.vise = { ...P.vise, t, k: 'lit' }
   else { ecrireOverlay($); return }
   await ecrireMaintenant($).catch(() => {})
   if (attendre) await pause($, attendre)
@@ -138,15 +181,10 @@ async function lancerOverlay($: $) {
     if (r.exitCode !== 0) throw new Error(`compilation de overlay.exe : ${(r.stdout + r.stderr).trim().slice(0, 800)}`)
   }
   await ecrireMaintenant($)
-  // l'enfant vit tant que le module est chargé. S'il s'arrête (verrou pris par l'overlay d'une session
-  // qui se termine, plantage…), on le relance : sinon le personnage disparaissait jusqu'à la session suivante.
+  // l'enfant vit tant que le module est chargé (un rechargement le relance)
   void (async () => {
-    for (;;) {
-      try { for await (const _ of $.process.spawn({ argv: [P.overlayExe, P.overlay.replace(/\//g, '\\'), `${$.plugin.root}/hooks/voix`.replace(/\//g, '\\')] })) { /* rien à lire */ } }
-      catch (err) { $.ui.log(`pilote overlay : ${err}`, { to: 'debug' }) }
-      await new Promise<void>(ok => { $.clock.after(3000, () => ok()) })
-      await ecrireMaintenant($).catch(() => {})
-    }
+    try { for await (const _ of $.process.spawn({ argv: [P.overlayExe, P.overlay.replace(/\//g, '\\'), `${$.plugin.root}/hooks/voix`.replace(/\//g, '\\')] })) { /* rien à lire */ } }
+    catch (err) { $.ui.log(`pilote overlay : ${err}`, { to: 'debug' }) }
   })()
 }
 
@@ -200,6 +238,7 @@ function action(nom: string, i: Record<string, unknown>) {
     if (o === 'souris') return `${s('action') || 'clic'} ${s('cible') ? `sur « ${s('cible')} »` : typeof i.x === 'number' ? `en (${i.x}, ${i.y})` : ''}`
     if (o === 'clavier') return s('touches') ? `touches ${s('touches')}` : `tape « ${s('texte').slice(0, 40)} »`
     if (o === 'ecran') return 'regarde l’écran'
+    if (o === 'lire') return 'lit le texte à l’écran'
     if (o === 'elements') return i.fenetres === true ? 'liste les fenêtres' : `lit les boutons${s('filtre') ? ` (${s('filtre')})` : ''}`
     if (o === 'enchainer') return `enchaîne ${Array.isArray(i.etapes) ? i.etapes.length : ''} actions`
   }
@@ -317,17 +356,26 @@ async function focus($: $, fenetre: unknown) {
 }
 
 // attend qu'un titre de fenêtre ou un élément contienne `quoi` (au lieu d'un délai fixe à l'aveugle)
-async function attendreQue($: $, quoi: string, maxMs: number) {
-  const q = sansAccents(quoi)
-  const fin = (await $.clock.now()) + maxMs
-  for (;;) {
-    const r = await lireElements($)
-    if (sansAccents(r.titre ?? '').includes(q)) return `« ${quoi} » trouvé (titre de fenêtre).`
-    const t = trouver(quoi)
-    if (t.elt) return `« ${quoi} » trouvé (${t.elt[0]} « ${t.elt[1]} »).`
-    if ((await $.clock.now()) > fin) throw new Error(`« ${quoi} » n’est pas apparu en ${Math.round(maxMs / 1000)} s (fenêtre : « ${r.titre ?? ''} »)`)
-    await pause($, 400)
-  }
+// la boucle tourne DANS pilote.exe (sonde toutes les 120 ms, texte à l'écran lu si la fenêtre n'expose pas ses boutons) : un seul aller-retour
+const ouTrouve = (r: Rep) => r.ou === 'titre' ? 'titre de fenêtre' : r.ou === 'texte' ? `texte à l’écran « ${court(r.nom ?? '', 40)} »` : `${r.type} « ${r.nom} »`
+async function attendreQue($: $, quoi: string, maxMs: number, absent = false) {
+  const r = await exe($, ['attendre-que', b64(quoi), Math.round(maxMs), absent ? 1 : 0, 'auto'], maxMs + 20000)
+  if (!r.ok) throw new Error(r.erreur ?? 'attente impossible')
+  const s = Math.round(maxMs / 100) / 10
+  if (r.expire) throw new Error(absent ? `« ${quoi} » est toujours là après ${s} s` : `« ${quoi} » n’est pas apparu en ${s} s (fenêtre : « ${r.titre ?? ''} »)`)
+  return absent ? `« ${quoi} » a disparu (${r.ms} ms).` : `« ${quoi} » trouvé (${ouTrouve(r)}, ${r.ms} ms).`
+}
+// présent maintenant ? (titre, élément, ou texte lu à l'écran si la fenêtre a peu d'éléments)
+async function present($: $, quoi: string) {
+  const r = await exe($, ['present', b64(quoi), 'auto'])
+  if (!r.ok) throw new Error(r.erreur ?? 'recherche impossible')
+  return r.trouve ? r : undefined
+}
+// texte lu à l'écran (OCR Windows), sans image : fenêtre active, ou zone en pixels réels
+async function lireTexte($: $, reelle?: [number, number, number, number]) {
+  const r = await exe($, ['ocr', ...(reelle ?? [])])
+  if (!r.ok) throw new Error(r.erreur ?? 'lecture impossible')
+  return r
 }
 
 class Introuvable extends Error {}
@@ -384,7 +432,8 @@ const APRES = {
 }
 
 const CONSIGNES = `Tu pilotes le PC Windows de l'utilisateur avec ecran, elements, souris, clavier, enchainer. Sois rapide et économe : chaque image coûte ~800 tokens, un clic par nom ~50, et chaque appel d'outil relit toute ta conversation.
-Enchaîne : quand tu sais déjà les 2+ prochaines actions, fais-les en UN appel enchainer (ex. focus fenêtre → clic "Fichier" → attendre "Enregistrer sous" → taper le nom → Entrée). Utilise attendre:"nom" plutôt qu'un délai fixe : ça attend que la fenêtre ou le bouton apparaisse.
+Enchaîne : quand tu sais déjà les 2+ prochaines actions, fais-les en UN appel enchainer (ex. focus fenêtre → clic "Fichier" → attendre "Enregistrer sous" → taper le nom → Entrée). Chaque action y prend quelques ms : la lenteur vient de tes allers-retours, pas des actions. Écris donc tout le scénario prévisible d'un coup avec des réflexes : si/si_absent (cas : popup de cookies, « Mettre à jour ? »), attendre/attendre_disparu (au lieu d'un délai fixe), repeter/jusqua (défiler jusqu'à un texte), lire:true pour récupérer le texte final sans image.
+Pour lire l'écran, préfère lire (texte à l'écran, sans image, ~10× moins cher qu'ecran) ; souris cible:"texte" clique aussi un texte lu à l'écran quand aucun bouton ne porte ce nom (jeux, Blender, pages).
 Mauvaise fenêtre = danger : donne fenetre:"morceau du titre ou nom du programme" avant de taper (une appli réduite dans la zone de notification est ressortie) ; en cas d'échec, l'erreur liste les fenêtres ouvertes.
 Après une action, vérifie d'abord en texte (titre renvoyé, voir:"elements" avec filtre) ; une capture seulement si ça reste ambigu. Si ecran répond « écran identique », ne recapture pas tout de suite : attends un changement ou change de méthode.
 Ordre de préférence :
@@ -450,7 +499,8 @@ export const register: Register = on => {
     P.exe = `${P.dossier}/pilote-${cs.size}-${Math.round(cs.mtimeMs)}.exe`
     P.actif = ((await $.store.get('actif')) as boolean | undefined) ?? true
     if (!(await $.fs.exists(P.dossier))) await $.fs.write(`${P.dossier}/.garder`, '')
-    $.clock.after(50, () => { void compiler($).catch(err => $.ui.log(`pilote: ${err}`)) })
+    // compile si besoin, puis démarre le serveur (toujours chaud) et la copie guetter.exe
+    $.clock.after(50, () => { void demarrerServeur($).then(() => preparerGuetteur($)).catch(err => $.ui.log(`pilote: ${err}`)) })
 
     await $.tool.register({
       name: 'ecran', isDeferred: false,
@@ -472,6 +522,21 @@ export const register: Register = on => {
       name: 'elements', isDeferred: false,
       description: 'Liste en texte les boutons, liens, champs, onglets… visibles de la fenêtre active (UI Automation, y compris pages web Chrome), numérotés. Bien moins cher qu’une image.',
       inputSchema: { type: 'object', properties: { filtre: { type: 'string', description: 'Mots à chercher dans les noms (conseillé).' }, max: { type: 'number' }, fenetres: { type: 'boolean', description: 'true : liste plutôt les fenêtres ouvertes (titres), de la plus en avant à la plus en arrière.' }, note: NOTE } },
+    })
+    await $.tool.register({
+      name: 'lire', isDeferred: false,
+      description: 'Lit le TEXTE affiché à l’écran (OCR intégré à Windows, ~0,5 s) sans envoyer d’image : ~10× moins cher qu’ecran. Marche partout, y compris jeux, Blender, vidéos, images, terminaux. Pour cliquer un texte lu : souris cible:"ce texte".',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          fenetre: FENETRE,
+          zone: { type: 'array', items: { type: 'number' }, description: '[x,y,w,h] dans la dernière image (sinon : toute la fenêtre active).' },
+          ecran: { type: 'boolean', description: 'Tout l’écran principal au lieu de la fenêtre active.' },
+          filtre: { type: 'string', description: 'Ne garder que les lignes contenant ces mots.' },
+          positions: { type: 'boolean', description: 'Ajoute la position de chaque ligne (pixels de la dernière image si elle existe).' },
+          note: NOTE,
+        },
+      },
     })
     await $.tool.register({
       name: 'souris', isDeferred: false,
@@ -496,7 +561,7 @@ export const register: Register = on => {
     })
     await $.tool.register({
       name: 'enchainer', isDeferred: false,
-      description: 'Plusieurs actions souris/clavier en UN appel (bien moins cher que des appels séparés). Chaque étape peut combiner, dans cet ordre : fenetre (premier plan), attendre (jusqu’à ce qu’un titre ou bouton contenant ce texte apparaisse), souris (cible | element | x,y + action), clavier (texte | touches), delai_ms. S’arrête à la première étape qui échoue et dit laquelle.',
+      description: 'Plusieurs actions souris/clavier en UN appel, exécutées sur place en quelques ms chacune (bien plus rapide et moins cher que des appels séparés). Chaque étape peut combiner, dans cet ordre : fenetre (premier plan), si / si_absent (réflexe conditionnel), attendre / attendre_disparu (titre, bouton OU texte à l’écran), souris (cible | element | x,y + action), clavier (texte | touches), repeter / jusqua (boucle), delai_ms, lire (texte à l’écran). S’arrête à la première étape qui échoue et dit laquelle. Écris tout le scénario prévisible d’un coup, avec ses cas (si) : un seul aller-retour.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -514,6 +579,13 @@ export const register: Register = on => {
                 crans: { type: 'number' }, horizontal: { type: 'boolean' },
                 texte: { type: 'string' }, touches: { type: 'string' },
                 delai_ms: { type: 'number' },
+                si: { type: 'string', description: 'Réflexe : fait l’étape seulement si ce texte est présent (titre, bouton, ou texte à l’écran) ; sinon elle est sautée.' },
+                si_absent: { type: 'string', description: 'Réflexe : fait l’étape seulement si ce texte est absent.' },
+                attendre_disparu: { type: 'string', description: 'Attend que ce texte disparaisse (chargement, « Installation en cours »…).' },
+                repeter: { type: 'number', description: 'Refait la souris/le clavier de l’étape N fois (ex. touches "down" ×10).' },
+                jusqua: { type: 'string', description: 'Refait l’étape jusqu’à ce que ce texte apparaisse (au plus repeter, défaut 30). Ex. touches "pagedown" jusqua "Conditions".' },
+                entre_ms: { type: 'number', description: 'Pause entre deux répétitions (défaut 120).' },
+                lire: { type: 'boolean', description: 'Ajoute au compte rendu le texte lu à l’écran (fenêtre active), sans image.' },
               },
             },
           },
@@ -526,7 +598,7 @@ export const register: Register = on => {
       name: 'pilote',
       description: 'Contrôle le PC Windows de l’utilisateur (souris, clavier, écran) pour faire une tâche à sa place : réglages Windows, applications, navigateur, vidéos… Donne-lui la tâche complète en une phrase. Économise les tokens : la boucle et ses captures restent hors de la conversation.',
       prompt: CONSIGNES,
-      tools: ['mcp__pilote__ecran', 'mcp__pilote__elements', 'mcp__pilote__souris', 'mcp__pilote__clavier', 'mcp__pilote__enchainer', 'PowerShell', 'Bash'],
+      tools: ['mcp__pilote__ecran', 'mcp__pilote__lire', 'mcp__pilote__elements', 'mcp__pilote__souris', 'mcp__pilote__clavier', 'mcp__pilote__enchainer', 'PowerShell', 'Bash'],
       model: 'sonnet',
       effort: 'low',
       maxTurns: 60,
@@ -573,7 +645,7 @@ export const register: Register = on => {
   // consigne courte pour la conversation principale
   on('prompt.compose', async ($, e, next) => {
     const r = await next(e)
-    return { ...r, sections: [...r.sections, { id: 'pilote:usage', scope: 'session' as const, text: 'Plugin pilote : tu as des yeux et des mains sur le PC de l’utilisateur, sers-t’en DE TOI-MÊME dès que c’est utile, sans attendre qu’il le demande : vérifier visuellement le résultat de ton travail (une appli, un site, un jeu, un réglage), lancer ou tester ce que tu viens de modifier, régler une option qui ne se fait que dans une interface, constater un bug qu’il décrit. Pour plus d’une ou deux actions, délègue à l’agent pilote:pilote (Sonnet, captures hors contexte) avec la tâche complète ; pour une action unique et évidente, utilise directement mcp__pilote__souris cible:"…" ou mcp__pilote__clavier (avec fenetre:"…" pour viser la bonne fenêtre), et pour une courte suite connue d’avance, un seul mcp__pilote__enchainer. Reste prudent : rien d’irréversible ni d’engageant (achat, envoi, suppression, identifiants) sans son accord, et ne prends pas la main pendant qu’il joue ou travaille dans une autre fenêtre sans le prévenir.' }] }
+    return { ...r, sections: [...r.sections, { id: 'pilote:usage', scope: 'session' as const, text: `Plugin pilote : tu as des yeux et des mains sur le PC de l’utilisateur, sers-t’en DE TOI-MÊME dès que c’est utile, sans attendre qu’il le demande : vérifier visuellement le résultat de ton travail (une appli, un site, un jeu, un réglage), lancer ou tester ce que tu viens de modifier, régler une option qui ne se fait que dans une interface, constater un bug qu’il décrit. Pour plus d’une ou deux actions, délègue à l’agent pilote:pilote (Sonnet, captures hors contexte) avec la tâche complète ; pour une action unique et évidente, utilise directement mcp__pilote__souris cible:"…" ou mcp__pilote__clavier (avec fenetre:"…" pour viser la bonne fenêtre), et pour une courte suite connue d’avance, un seul mcp__pilote__enchainer (réflexes si/attendre/jusqua possibles). Pour LIRE l’écran sans image : mcp__pilote__lire. Pour être prévenu en fond quand un texte ou une fenêtre apparaît (installation, rendu, téléchargement, erreur) : Bash run_in_background "${P.dossier}/guetter.exe" "texte" --max 600 (--absent pour attendre qu’il disparaisse) ; tu es réveillé à ce moment-là. Reste prudent : rien d’irréversible ni d’engageant (achat, envoi, suppression, identifiants) sans son accord, et ne prends pas la main pendant qu’il joue ou travaille dans une autre fenêtre sans le prévenir.` }] }
   })
 
   on('command.run', { command: 'pilote' }, async ($, e) => {
@@ -599,6 +671,10 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'mcp__pilote__elements' }, async ($, e) => {
     try { return await outil_elements($, e as unknown as Record<string, unknown>) } catch (err) { return refus(err) }
+  })
+
+  on('tool.call', { tool: 'mcp__pilote__lire' }, async ($, e) => {
+    try { return await outil_lire($, e as unknown as Record<string, unknown>) } catch (err) { return refus(err) }
   })
 
   on('tool.call', { tool: 'mcp__pilote__souris' }, async ($, e) => {
@@ -650,6 +726,33 @@ async function outil_elements($: $, e: Record<string, unknown>): Promise<{ resul
     return { result: [{ type: 'text', text: await texteElements($, typeof e.filtre === 'string' ? e.filtre : '', borne(e.max, 60, 300) || 60) }] }
   }
 
+async function outil_lire($: $, e: Record<string, unknown>): Promise<{ result: Bloc[] }> {
+    note($, e.note)
+    const f = await focus($, e.fenetre)
+    let reelle: [number, number, number, number] | undefined
+    if (Array.isArray(e.zone) && e.zone.length === 4 && P.carte) {
+      const [x, y, w, h] = e.zone.map(Number) as [number, number, number, number]
+      const a = reel(x, y)
+      reelle = [a.x, a.y, Math.round(w * P.carte.echelle), Math.round(h * P.carte.echelle)]
+    } else if (e.ecran === true) reelle = [0, 0, 0, 0] // remplacé ci-dessous par la taille de l'écran
+    if (reelle && reelle[2] === 0) {
+      const c = await exe($, ['capture', `${P.dossier}/taille.png`, 64, 0, 0]) // lit la taille de l'écran (vignette minuscule)
+      reelle = [0, 0, c.w ?? 1920, c.h ?? 1080]
+    }
+    dit('Je lis l’écran')
+    const r = await lireTexte($, reelle)
+    const mots = sansAccents(typeof e.filtre === 'string' ? e.filtre : '').split(/\s+/).filter(Boolean)
+    const c = P.carte
+    const pos = (l: [string, number, number, number, number]) => {
+      if (e.positions !== true) return ''
+      if (!c) return ` @(${l[1] + (l[3] >> 1)},${l[2] + (l[4] >> 1)}) px réels`
+      return ` @(${Math.round((l[1] + l[3] / 2 - c.ox) / c.echelle)},${Math.round((l[2] + l[4] / 2 - c.oy) / c.echelle)})`
+    }
+    const lignes = (r.lignes ?? []).filter(l => !mots.length || mots.some(m => sansAccents(l[0]).includes(m))).map(l => l[0] + pos(l))
+    const txt = lignes.join('\n')
+    return { result: [{ type: 'text', text: `${f}Texte lu (${r.ms} ms) dans « ${r.titre ?? ''} » :\n${txt.length > 6000 ? txt.slice(0, 6000) + '\n…' : txt || '(aucun texte' + (mots.length ? ' pour ce filtre' : '') + ')'}` }] }
+  }
+
 async function outil_souris($: $, e: Record<string, unknown>): Promise<{ result: Bloc[] }> {
     note($, e.note)
     const f = await focus($, e.fenetre)
@@ -672,14 +775,26 @@ async function faireSouris($: $, e: Record<string, unknown>): Promise<{ fait: st
       let t = trouver(e.cible, ty)
       // page ou menu encore en train de s'ouvrir : on réessaie un peu ici plutôt que de rendre la main au modèle
       // (un échec coûte un appel complet, qui relit toute la conversation)
-      for (let essai = 0; !t.elt && essai < 3; essai++) { await pause($, 400); await lireElements($); t = trouver(e.cible, ty) }
-      if (!t.elt) {
-        const proches = await texteElements($, e.cible.split(/\s+/)[0] ?? '', 15)
-        throw new Introuvable(`Aucun élément nommé « ${e.cible} ». ${proches}`)
+      for (let essai = 0; !t.elt && essai < 3; essai++) { await pause($, 300); await lireElements($); t = trouver(e.cible, ty) }
+      // pas de bouton à ce nom (jeu, Blender, image, texte simple d'une page) : on cherche le TEXTE à l'écran
+      let lu: Rep | undefined
+      if (!t.elt && (!ty || ty === 'texte')) {
+        const r = await exe($, ['present', b64(e.cible), '1', 1])
+        if (r.ok && r.trouve && (r.x ?? -1) >= 0) lu = r
       }
-      p = { x: t.elt[2], y: t.elt[3] }
-      dit(phraseSouris(action, t.elt[1]))
-      quoi = `${t.elt[0]} « ${t.elt[1]} »${t.autres ? ` (${t.autres} autre(s) correspondance(s) : précise si ce n’est pas le bon)` : ''}`
+      if (!t.elt && !lu) {
+        const proches = await texteElements($, e.cible.split(/\s+/)[0] ?? '', 15)
+        throw new Introuvable(`Aucun élément ni texte à l’écran nommé « ${e.cible} ». ${proches}`)
+      }
+      if (t.elt) {
+        p = { x: t.elt[2], y: t.elt[3] }
+        dit(phraseSouris(action, t.elt[1]))
+        quoi = `${t.elt[0]} « ${t.elt[1]} »${t.autres ? ` (${t.autres} autre(s) correspondance(s) : précise si ce n’est pas le bon)` : ''}`
+      } else {
+        p = { x: lu!.x!, y: lu!.y! }
+        dit(phraseSouris(action, e.cible))
+        quoi = `texte lu à l’écran « ${court(lu!.nom ?? e.cible, 50)} »`
+      }
     } else if (typeof e.element === 'number' && P.elements[e.element]) {
       // un numéro ne vaut que pour la fenêtre où la liste a été lue
       const maintenant = (await exe($, ['titre'])).titre ?? ''
@@ -724,20 +839,43 @@ async function outil_enchainer($: $, e: Record<string, unknown>): Promise<{ resu
     if (!etapes.length) throw new Error('donne "etapes" : une liste d’actions')
     const journal: string[] = []
     let titre: string | undefined
+    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : '')
     for (const [i, s] of etapes.entries()) {
       const n = `${i + 1}.`
       try {
         let fait = await focus($, s.fenetre)
-        if (typeof s.attendre === 'string' && s.attendre.trim()) fait += (await attendreQue($, s.attendre.trim(), borne(s.max_ms, 8000, 60000) || 8000)) + ' '
-        if ((typeof s.cible === 'string' && s.cible.trim()) || typeof s.element === 'number' || typeof s.x === 'number') {
-          const r = await faireSouris($, s); fait += r.fait + ' '; titre = r.titre
+        // réflexes : conditions vérifiées sur place, sans revenir au modèle
+        if (str(s.si) && !(await present($, str(s.si)))) { journal.push(`${n} sautée (« ${str(s.si)} » absent).`); continue }
+        if (str(s.si_absent) && (await present($, str(s.si_absent)))) { journal.push(`${n} sautée (« ${str(s.si_absent)} » présent).`); continue }
+        if (str(s.attendre)) fait += (await attendreQue($, str(s.attendre), borne(s.max_ms, 8000, 120000) || 8000)) + ' '
+        if (str(s.attendre_disparu)) fait += (await attendreQue($, str(s.attendre_disparu), borne(s.max_ms, 8000, 120000) || 8000, true)) + ' '
+        const avecSouris = !!str(s.cible) || typeof s.element === 'number' || typeof s.x === 'number'
+        const avecClavier = (typeof s.texte === 'string' && s.texte !== '') || !!str(s.touches)
+        // repeter : N fois ; jusqua : recommence jusqu'à voir le texte (au plus repeter, défaut 30)
+        const jusqua = str(s.jusqua)
+        const fois = Math.max(1, Math.min(200, Math.round(typeof s.repeter === 'number' ? s.repeter : jusqua ? 30 : 1)))
+        let faites = 0, atteint = false
+        for (let k = 0; k < fois && (avecSouris || avecClavier); k++) {
+          if (jusqua && (await present($, jusqua))) { atteint = true; break }
+          if (avecSouris) { const r = await faireSouris($, s); if (k === 0) fait += r.fait + ' '; titre = r.titre }
+          if (avecClavier) { const r = await faireClavier($, s); if (k === 0) fait += r.fait + ' '; titre = r.titre }
+          faites++
+          if (fois > 1) await pause($, borne(s.entre_ms, 120, 5000))
         }
-        if ((typeof s.texte === 'string' && s.texte) || (typeof s.touches === 'string' && s.touches.trim())) {
-          const r = await faireClavier($, s); fait += r.fait + ' '; titre = r.titre
+        if (jusqua && !atteint) atteint = !!(await present($, jusqua))
+        if (faites > 1) fait += `(${faites} fois) `
+        if (jusqua) {
+          if (!atteint) throw new Error(`« ${jusqua} » toujours absent après ${faites} répétition(s)`)
+          fait += `« ${jusqua} » atteint. `
         }
         if (typeof s.delai_ms === 'number') { await pause($, borne(s.delai_ms, 0, 10000)); fait += `pause ${s.delai_ms} ms. ` }
+        if (s.lire === true) {
+          const r = await lireTexte($)
+          const txt = (r.lignes ?? []).map(l => l[0]).join(' / ')
+          fait += `Texte lu : ${txt.length > 700 ? txt.slice(0, 699) + '…' : txt || '(aucun)'} `
+        }
         journal.push(`${n} ${fait.trim() || '(étape vide)'}`)
-        await pause($, 150)
+        await pause($, 80)
       } catch (err) {
         journal.push(`${n} ÉCHEC : ${err instanceof Error ? err.message : String(err)}`)
         journal.push(`Arrêt à l’étape ${i + 1}/${etapes.length} ; les suivantes n’ont pas été faites.`)

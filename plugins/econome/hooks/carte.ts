@@ -4,10 +4,11 @@
 
 export type Fichier = { chemin: string; texte: string }
 
-export const EXTENSIONS = /\.(m?js|cjs|jsx|tsx?|css|html?|py|vue|svelte)$/i
+export const EXTENSIONS = /\.(m?js|cjs|jsx|tsx?|css|html?|py|vue|svelte|rs|cs|go|java|kts?|c|h|cc|cpp|hpp|php|lua|gd|ps1|psm1|sh)$/i
 export const DOSSIERS_IGNORES = new Set([
   'node_modules', '.git', 'dist', 'build', 'out', 'vendor', 'coverage',
   '.next', '.cache', 'fonts', 'icons', 'images', 'img', '__pycache__', '.venv', 'venv', 'AppData',
+  'target', 'bin', 'obj', 'Library', 'Temp', '.godot',
 ])
 export const TAILLE_MAX = 300_000 // au-delà : bibliothèque copiée, pas du code du projet
 
@@ -22,6 +23,17 @@ const RE_METHODE = /^(\s{2,8})(?:static\s+)?(?:async\s+)?(?:get\s+|set\s+)?([\w$
 const RE_PROPRIETE_FN = /^(\s{2,8})([\w$]+)\s*:\s*(?:async\s+)?(?:function\s*\(([^)]*)|\(([^)]*)\)\s*=>)/
 const RE_DECL_RACINE = /^(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=/
 const RE_PY = /^(\s*)(?:async\s+)?(def|class)\s+(\w+)\s*(\([^)]*\))?/
+// autres langages : une déclaration par ligne, en tête de ligne
+const RE_RUST = /^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const|extern(?:\s+"\w+")?)\s+)*(fn|struct|enum|trait|impl|mod|type|union)\b\s*(?:<[^>]*>\s*)?([\w:]+(?:<[^>]*>)?(?:\s+for\s+[\w:<>]+)?)\s*(\([^)]*)?/
+const RE_GO = /^(?:func\s+(\([^)]*\)\s*)?([\w]+)\s*\(([^)]*)|type\s+(\w+)\s+(struct|interface))/
+const RE_CLIKE_TYPE = /^(\s*)(?:(?:public|private|protected|internal|static|sealed|abstract|partial|final|open|data|export)\s+)*(class|interface|struct|enum|record|object|namespace)\s+([\w.]+)/
+const RE_CLIKE_FN = /^(\s*)(?:(?:public|private|protected|internal|static|virtual|override|async|abstract|final|inline|extern|unsafe|suspend|fun|func|function|local|def)\s+)+(?:[\w<>\[\],.?*& ]+?\s+)?([\w~]+)\s*\(([^)]*)/
+const RE_C_FN = /^(?:static\s+|inline\s+|extern\s+)*[\w:<>*&]+[\s*&]+([\w:~]+)\s*\(([^;]*)$/
+const RE_LUA = /^(\s*)(?:local\s+)?function\s+([\w.:]+)\s*\(([^)]*)/
+const RE_GD = /^(\s*)(?:static\s+)?(func|class|signal)\s+(\w+)\s*(\([^)]*\))?/
+const RE_PS = /^\s*function\s+([\w-]+)/i
+const RE_SH = /^\s*(?:function\s+)?([\w-]+)\s*\(\)\s*\{/
+
 const RE_MEDIA = /^\s*@(media|keyframes|supports|container)\s+([^{]+)/
 const RE_ID = /<([a-zA-Z][\w-]*)\b[^>]*\bid\s*=\s*["']([^"']+)["']/g
 const RE_SCRIPT = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/
@@ -39,6 +51,7 @@ export function entreesFichier(chemin: string, texte: string): Entree[] {
   const estCss = ext === 'css'
   const estHtml = ext === 'html' || ext === 'htm'
   const estPy = ext === 'py'
+  const autre = ['rs', 'go', 'cs', 'java', 'kt', 'kts', 'c', 'h', 'cc', 'cpp', 'hpp', 'php', 'lua', 'gd', 'ps1', 'psm1', 'sh'].includes(ext) ? ext : ''
   const out: Entree[] = []
   const ids: { ligne: number; t: string }[] = []
 
@@ -56,6 +69,18 @@ export function entreesFichier(chemin: string, texte: string): Entree[] {
     }
     if (estPy) {
       if ((m = l.match(RE_PY))) out.push({ ligne: n, texte: (m[2] === 'class' ? 'class ' : '') + m[3] + (m[4] ? '(' + court(m[4].slice(1, -1)) + ')' : ''), niveau: m[1].length ? 1 : 0 })
+      return
+    }
+    if (autre) {
+      if (autre === 'rs' && (m = l.match(RE_RUST))) out.push({ ligne: n, texte: (m[2] === 'fn' ? '' : m[2] + ' ') + court(m[3], 50) + (m[2] === 'fn' && m[4] ? '(' + court(m[4].slice(1)) + ')' : ''), niveau: m[1].length > 4 ? 1 : 0 })
+      else if (autre === 'go' && (m = l.match(RE_GO))) out.push({ ligne: n, texte: m[2] ? (m[1] ? court(m[1], 20) + ' ' : '') + m[2] + '(' + court(m[3]) + ')' : m[5] + ' ' + m[4], niveau: 0 })
+      else if (autre === 'lua' && (m = l.match(RE_LUA))) out.push({ ligne: n, texte: m[2] + '(' + court(m[3]) + ')', niveau: m[1].length ? 1 : 0 })
+      else if (autre === 'gd' && (m = l.match(RE_GD))) out.push({ ligne: n, texte: (m[2] === 'func' ? '' : m[2] + ' ') + m[3] + (m[4] ? '(' + court(m[4].slice(1, -1)) + ')' : ''), niveau: m[1].length ? 1 : 0 })
+      else if ((autre === 'ps1' || autre === 'psm1') && (m = l.match(RE_PS))) out.push({ ligne: n, texte: m[1] + '()', niveau: 0 })
+      else if (autre === 'sh' && (m = l.match(RE_SH))) out.push({ ligne: n, texte: m[1] + '()', niveau: 0 })
+      else if ((m = l.match(RE_CLIKE_TYPE))) out.push({ ligne: n, texte: m[2] + ' ' + m[3], niveau: 0 })
+      else if ((m = l.match(RE_CLIKE_FN)) && !MOTS_CLES.has(m[2])) out.push({ ligne: n, texte: m[2] + '(' + court(m[3]) + ')', niveau: m[1].length > 4 ? 1 : 0 })
+      else if (/^(c|h|cc|cpp|hpp)$/.test(autre) && (m = l.match(RE_C_FN)) && !MOTS_CLES.has(m[1])) out.push({ ligne: n, texte: m[1] + '(' + court(m[2]) + ')', niveau: 0 })
       return
     }
     if (estHtml) {
@@ -96,4 +121,12 @@ export function construireCarte(projet: string, fichiers: Fichier[], date: strin
     blocs.join('\n\n'),
     '',
   ].join('\n')
+}
+
+// plan d'un seul fichier (lecture poussée) : les éléments de niveau 0, puis le détail s'il reste de la place
+export function planFichier(chemin: string, texte: string, max = 90): string {
+  let e = entreesFichier(chemin, texte)
+  if (e.length > max) e = e.filter(x => x.niveau === 0)
+  if (e.length > max) e = e.filter((_, i) => i % Math.ceil(e.length / max) === 0)
+  return e.map(x => `${x.ligne} ${x.texte}`).join('\n')
 }

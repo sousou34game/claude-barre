@@ -1,6 +1,6 @@
 {
   "name": "econome",
-  "version": "1.5.2",
+  "version": "2.0.2",
   "description": "Économie de tokens : carte du code locale, routeur Sonnet (modèle/effort, /clear au changement de sujet), paliers de compaction en pyramide, règles d'économie, /eco pour mesurer.",
   "types": "./types/index.d.ts"
 }
